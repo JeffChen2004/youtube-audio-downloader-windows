@@ -20,15 +20,6 @@ def event(pp, info, phase, **values):
         {'id': info['id'], 'phase': phase, **values}, separators=(',', ':')))
 
 
-def project_path(original, result):
-    """Future update contract on a test snapshot; never mutate runtime filepath."""
-    if result['final_location'] in ('missing', 'unknown'):
-        if result['verified_final_path'] is not None:
-            raise PostProcessingError('impossible fixture final-path contract')
-        return original
-    return result['verified_final_path'] or original
-
-
 def source_failure_checks(pp, info):
     """Exercise real invalid-media and raw writer-exception paths without touching downloads."""
     invalid = Path(pp._downloader.prepare_filename(info)).with_name('unit-invalid.opus')
@@ -59,25 +50,6 @@ def source_failure_checks(pp, info):
     finally:
         source._write_opus = original
         invalid.unlink()
-
-
-def path_contract_checks(pp, info):
-    original, verified = 'fixture-original.opus', 'fixture-core-verified.opus'
-    statuses = ['succeeded', 'unchanged', 'rejected', 'failed', 'requires_attention']
-    for status in statuses:
-        result = {'rename_status': status, 'final_location': 'source', 'verified_final_path': verified}
-        if project_path(original, result) != verified:
-            raise PostProcessingError('fixture discarded Core verified path')
-    for location in ('missing', 'unknown'):
-        if project_path(original, {'final_location': location, 'verified_final_path': None}) != original:
-            raise PostProcessingError('fixture guessed an unverified path')
-        try:
-            project_path(original, {'final_location': location, 'verified_final_path': verified})
-        except PostProcessingError:
-            pass
-        else:
-            raise PostProcessingError('fixture accepted an impossible verified-path claim')
-    event(pp, info, 'path_contract', verified_path_used=True, impossible_claim_rejected=True)
 
 
 class FixtureSourcePP(SourceMetadataPP):
@@ -121,8 +93,8 @@ class FixtureDownstreamPP(PostProcessor):
 
     def run(self, info):
         if info.get(SOURCE_METADATA_SUCCESS_KEY) is not True:
-            event(self, info, 'admission', admitted=False, domain_entered=False,
-                  error='upstream_not_finalized', rename_status='not_requested')
+            event(self, info, 'admission', admitted=False, consumer_entered=False,
+                  error='upstream_not_finalized')
             raise PostProcessingError('fixture upstream metadata not finalized')
         path = Path(info['filepath'])
         media = mutagen.File(path)
@@ -134,32 +106,20 @@ class FixtureDownstreamPP(PostProcessor):
         if info['id'] == 'first' and self.scenario == 'bad_tags':
             verified = False
         if not verified:
-            event(self, info, 'admission', admitted=False, domain_entered=False,
-                  error='required_tags_invalid', rename_status='not_requested')
+            event(self, info, 'admission', admitted=False, consumer_entered=False,
+                  error='required_tags_invalid')
             raise PostProcessingError('fixture required final tags invalid')
         archive = Path(self.get_param('download_archive'))
-        event(self, info, 'admission', admitted=True, domain_entered=True,
+        event(self, info, 'admission', admitted=True, consumer_entered=True,
               archive_before=archive.read_text(encoding='utf-8').splitlines() if archive.exists() else [],
               cover_present=bool(media.get('METADATA_BLOCK_PICTURE')) if path.suffix == '.opus' else bool(media.tags.get('covr')))
-        scenario = self.scenario if info['id'] == 'first' else 'renamed'
-        if scenario in ('start_failure', 'malformed_transport', 'internal_failure', 'raw_internal_failure'):
-            event(self, info, 'infrastructure', error=scenario, rename_status='not_requested')
+        scenario = self.scenario if info['id'] == 'first' else 'normal'
+        if scenario in ('internal_failure', 'raw_internal_failure'):
+            event(self, info, 'infrastructure', error=scenario)
             if scenario == 'raw_internal_failure':
-                raise RuntimeError('fixture unhandled internal bridge failure')
-            raise PostProcessingError('fixture infrastructure ' + scenario)
-        status = {'renamed': 'succeeded', 'unchanged': 'unchanged', 'rejected': 'rejected',
-                  'failed_restored': 'failed', 'requires_attention': 'requires_attention',
-                  'missing': 'requires_attention', 'not_requested': 'not_requested'}.get(scenario, 'succeeded')
-        original = str(path)
-        location = 'unknown' if scenario == 'requires_attention' else 'missing' if scenario == 'missing' else 'source'
-        final = None if location in ('missing', 'unknown') else original
-        if status == 'succeeded':
-            location, final = 'destination', str(path.with_name('verified-fixture-' + path.name))
-        result = {'rename_status': status, 'final_location': location, 'verified_final_path': final}
-        projected = project_path(original, result)
-        event(self, info, 'domain', **result, projected_filepath=projected,
-              original_filepath=original, runtime_filepath=info['filepath'])
-        # Result transport is a test event, not an ERROR line or permanent info field.
+                raise RuntimeError('fixture unhandled consumer failure')
+            raise PostProcessingError('fixture consumer infrastructure failure')
+        event(self, info, 'consumer', runtime_filepath=info['filepath'])
         return [], info
 
 
@@ -177,7 +137,7 @@ class FixtureAfterVideoPP(PostProcessor):
 class LifecycleContractPP(PostProcessor):
     """Install probes once, through the real executable's plugin/PP API."""
 
-    def __init__(self, downloader=None, scenario='renamed', version='2026.08.19'):
+    def __init__(self, downloader=None, scenario='normal', version='2026.10.26'):
         super().__init__(downloader)
         if __version__ != version:
             raise PostProcessingError(f'yt-dlp version drift: expected {version}, found {__version__}; review lifecycle baseline')
@@ -190,6 +150,5 @@ class LifecycleContractPP(PostProcessor):
     def run(self, info):
         if info['id'] == 'first' and self.get_param('outtmpl'):
             source_failure_checks(self, info)
-            path_contract_checks(self, info)
         event(self, info, 'before_dl', version=__version__)
         return [], info

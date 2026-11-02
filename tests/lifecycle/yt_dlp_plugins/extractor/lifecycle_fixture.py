@@ -10,7 +10,9 @@ class LifecycleFixtureIE(InfoExtractor):
         match = self._match_valid_url(url)
         base = f'http://127.0.0.1:{match.group("port")}'
         ext = match.group('ext')
-        entries = [{'id': item, 'title': item, 'extractor': 'lifecyclefixture',
+        entries = [{'id': item, 'title': item, 'artist': 'Fixture Artist', 'album': 'Fixture Album',
+                    'track_number': 1 if item == 'first' else 2, 'release_date': '20260101',
+                    'extractor': 'lifecyclefixture',
                     'extractor_key': 'LifecycleFixture', 'webpage_url': f'{base}/{item}',
                     'url': f'{base}/tone.{ext}', 'ext': ext, 'format_id': '251',
                     'acodec': 'aac' if ext == 'm4a' else 'opus', 'vcodec': 'none',

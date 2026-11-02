@@ -244,7 +244,6 @@ $headless=Join-Path $EvidenceRoot 'headless'
 $integration=Join-Path $headless 'integrations/music-renamer'
 New-Item -ItemType Directory -Path $integration -Force | Out-Null
 foreach ($name in @('YoutubeAudioDownloader.ps1','PlaylistTracker.ps1')) {Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $headless}
-foreach ($name in @('MusicRenamerSettings.psm1','MusicRenamerIntegration.psm1')) {Copy-Item -LiteralPath (Join-Path $repo "integrations/music-renamer/$name") -Destination $integration}
 Write-Utf8 (Join-Path $integration 'MusicRenamerLauncher.ps1') "throw 'headless must not load launcher'"
 $headlessResult=Join-Path $EvidenceRoot 'headless.json'
 & powershell.exe -NoProfile -File (Join-Path $headless 'YoutubeAudioDownloader.ps1') -HeadlessTrackedConfig (Join-Path $headless 'missing.json') -HeadlessResultPath $headlessResult | Out-Null
@@ -253,7 +252,7 @@ Assert ($LASTEXITCODE -eq 1 -and -not $headlessEnvelope.winforms_loaded -and -no
 
 # Full production GUI wiring in the same relocated checkout, then actual owner
 # process exit while its independent Renamer child is still running.
-foreach ($name in @('MusicRenamerLauncher.ps1','MusicRenamerGui.ps1')) {
+foreach ($name in @('MusicRenamerLauncher.ps1')) {
     Copy-Item -LiteralPath (Join-Path $repo "integrations/music-renamer/$name") -Destination $integration
 }
 $owner=Join-Path $EvidenceRoot 'full-gui-owner.ps1'
@@ -261,6 +260,7 @@ Write-Utf8 $owner @'
 param([string]$Folder)
 $env:YAD_TEST_NO_SHOW='1'
 . $env:B2_MAIN_COPY
+if ($tabControl.TabPages.Count -ne 2) {throw 'unexpected automatic-naming tab'}
 $folderBox.Text=$Folder
 function Select-MusicRenamerGuiLauncher {return $env:B2_SELECTED}
 $form.Show()

@@ -17,7 +17,7 @@ from mutagen.oggopus import OggOpus
 
 ROOT = Path(__file__).resolve().parents[2]
 EXE = ROOT / 'tools' / 'yt-dlp.exe'
-EXPECTED_VERSION = '2026.08.19'
+EXPECTED_VERSION = '2026.10.26'
 MARKER = '__yad_source_metadata_finalized_v1'
 
 
@@ -32,7 +32,7 @@ class LifecycleTests(unittest.TestCase):
         version = subprocess.check_output([str(EXE), '--version'], text=True).strip()
         if version != EXPECTED_VERSION:
             raise AssertionError(f'yt-dlp version drift: {version} != {EXPECTED_VERSION}; review baseline before updating pin')
-        cls.temp = tempfile.TemporaryDirectory(prefix='fixture-', dir=Path(__file__).parent)
+        cls.temp = tempfile.TemporaryDirectory(prefix='lifecycle-')
         cls.root = Path(cls.temp.name)
         cls.media = cls.root / 'media'
         cls.media.mkdir()
@@ -59,8 +59,7 @@ class LifecycleTests(unittest.TestCase):
         cls.temp.cleanup()
 
     def run_case(self, scenario, *, ignore=True, ext='opus', version=EXPECTED_VERSION):
-        case = self.root / f'{scenario}-{ignore}-{ext}-{version}'
-        case.mkdir()
+        case = Path(tempfile.mkdtemp(prefix=f'{scenario}-{ignore}-{ext}-', dir=self.root))
         archive = case / 'archive.txt'
         command = [str(EXE), '--ignore-config', '--no-cache-dir', '--no-progress', '--no-simulate',
                    '--proxy', '', '--socket-timeout', '5', '--ffmpeg-location', str(ROOT / 'tools'),
@@ -93,22 +92,12 @@ class LifecycleTests(unittest.TestCase):
             report = json.loads(accounting.stdout.split('__YAD_ACCOUNTING__', 1)[1])
             expected_successes = completed.stdout.count('__YAD_ITEM_SUCCESS__')
             self.assertEqual(report['success_count'], expected_successes)
-            self.assertEqual(report['failed_count'], 1 if not ignore or scenario in ('raw_internal_failure', 'raw_write_failure') else 0)
+            self.assertEqual(report['failed_count'], 1 if not ignore or scenario in ('raw_internal_failure', 'raw_write_failure') else 0, completed.stdout)
             self.assertEqual(report['current_tracker_success'], completed.returncode == 0)
             self.assertEqual(report['timestamp_success'], completed.returncode == 0)
-            if completed.returncode:
-                expected_job = 'failed'
-            elif scenario in ('requires_attention', 'missing'):
-                expected_job = 'requires_attention'
-            elif scenario in ('rejected', 'failed_restored'):
-                expected_job = 'completed_with_rename_errors'
-            else:
-                expected_job = 'completed'
-            self.assertEqual(report['fixture_job_status'], expected_job)
-            if scenario in ('rejected', 'failed_restored', 'requires_attention', 'missing'):
-                expected = {'rejected': 'rejected', 'failed_restored': 'failed',
-                            'requires_attention': 'requires_attention', 'missing': 'requires_attention'}[scenario]
-                self.assertEqual(report['rename_status']['video:first'], expected)
+            self.assertEqual(report['production_job_status'], 'failed' if completed.returncode else 'completed')
+            self.assertFalse(report['production_requires_attention'])
+            self.assertEqual(report['production_rename_results'], [])
         return completed, events, lines, case
 
     def assert_normal_tail(self, run, events, archive):
@@ -125,34 +114,25 @@ class LifecycleTests(unittest.TestCase):
         checks = [e for e in events if e['phase'] == 'marker_check']
         self.assertEqual({e['case'] for e in checks}, {'invalid_media', 'raw_write_failure'})
         self.assertTrue(all(e['marker'] is False for e in checks))
-        projection = next(e for e in events if e['phase'] == 'path_contract')
-        self.assertTrue(projection['verified_path_used'])
-        self.assertTrue(projection['impossible_claim_rejected'])
-
-    def test_handled_domain_matrix(self):
-        for scenario, status in [('renamed', 'succeeded'), ('unchanged', 'unchanged'),
-                                 ('rejected', 'rejected'), ('failed_restored', 'failed'),
-                                 ('requires_attention', 'requires_attention'), ('missing', 'requires_attention'),
-                                 ('not_requested', 'not_requested')]:
-            with self.subTest(scenario=scenario):
-                run, events, archive, case = self.run_case(scenario)
+    def test_metadata_cover_and_audio_integrity(self):
+        for ext in ('opus', 'm4a'):
+            with self.subTest(ext=ext):
+                run, events, archive, case = self.run_case('normal', ext=ext)
                 self.assertEqual(run.returncode, 0, run.stdout)
-                self.assertNotIn('ERROR:', run.stdout)
                 self.assert_normal_tail(run, events, archive)
                 self.assertTrue(all(e['marker'] for e in events if e['phase'] == 'source'))
-                domain = next(e for e in events if e['phase'] == 'domain' and e['id'] == 'first')
-                self.assertEqual(domain['rename_status'], status)
-                self.assertEqual(domain['runtime_filepath'], domain['original_filepath'])
-                if status == 'succeeded':
-                    self.assertEqual(domain['projected_filepath'], domain['verified_final_path'])
-                    self.assertNotEqual(domain['projected_filepath'], domain['runtime_filepath'])
-                    self.assertFalse(Path(domain['verified_final_path']).exists())
-                else:
-                    self.assertEqual(domain['projected_filepath'], domain['original_filepath'])
-                if status == 'requires_attention':
-                    self.assertIsNone(domain['verified_final_path'])
-                self.assertEqual(next(e for e in events if e['id'] == 'second' and e['phase'] == 'domain')['rename_status'], 'succeeded')
+                for path in case.glob('*.' + ext):
+                    tags = OggOpus(path) if ext == 'opus' else MP4(path).tags
+                    self.assertEqual(tags['title' if ext == 'opus' else '\xa9nam'], [path.stem])
+                    self.assertEqual(tags['artist' if ext == 'opus' else '\xa9ART'], ['Fixture Artist'])
+                    self.assertEqual(tags['album' if ext == 'opus' else '\xa9alb'], ['Fixture Album'])
+                    self.assertTrue(tags.get('metadata_block_picture' if ext == 'opus' else 'covr'))
+                    self.assertEqual(self.audio_hash(path), self.audio_hash(self.media / ('tone.' + ext)))
                 self.assert_private_outputs(case)
+
+    def audio_hash(self, path):
+        return subprocess.check_output([str(ROOT / 'tools/ffmpeg.exe'), '-v', 'error', '-i', str(path),
+            '-map', '0:a:0', '-f', 'hash', '-hash', 'sha256', '-'], text=True).strip()
 
     def assert_private_outputs(self, case):
         for info in case.glob('*.info.json'):
@@ -171,24 +151,24 @@ class LifecycleTests(unittest.TestCase):
                 first = [e for e in events if e['id'] == 'first']
                 admission = next(e for e in first if e['phase'] == 'admission')
                 self.assertFalse(admission['admitted'])
-                self.assertFalse(admission['domain_entered'])
-                self.assertFalse(any(e['phase'] == 'domain' for e in first))
+                self.assertFalse(admission['consumer_entered'])
+                self.assertFalse(any(e['phase'] == 'consumer' for e in first))
                 source = next(e for e in first if e['phase'] == 'source')
                 self.assertEqual(source['marker'], scenario in ('reversed_order', 'bad_tags'))
                 self.assertIn('ERROR:', run.stdout)
                 self.assert_private_outputs(case)
 
     def test_infrastructure_errors_under_ignore_errors(self):
-        for scenario in ('start_failure', 'malformed_transport', 'internal_failure'):
+        for scenario in ('internal_failure',):
             with self.subTest(scenario=scenario):
                 run, events, archive, _ = self.run_case(scenario)
                 self.assertEqual(run.returncode, 1, run.stdout)
                 self.assert_normal_tail(run, events, archive)
                 self.assertEqual(next(e for e in events if e['phase'] == 'infrastructure')['error'], scenario)
-                self.assertTrue(any(e['id'] == 'second' and e['phase'] == 'domain' for e in events))
+                self.assertTrue(any(e['id'] == 'second' and e['phase'] == 'consumer' for e in events))
 
     def test_abort_on_infrastructure_error(self):
-        run, events, archive, _ = self.run_case('start_failure', ignore=False)
+        run, events, archive, _ = self.run_case('internal_failure', ignore=False)
         self.assertEqual(run.returncode, 1, run.stdout)
         self.assertEqual(archive, [])
         self.assertNotIn('__YAD_ITEM_SUCCESS__', run.stdout)
@@ -203,23 +183,23 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(archive, ['lifecyclefixture second'])
                 self.assertEqual([e['id'] for e in events if e['phase'] == 'after_video'], ['second'])
                 self.assertEqual(run.stdout.count('__YAD_ITEM_SUCCESS__'), 1)
-                self.assertTrue(any(e['id'] == 'second' and e['phase'] == 'domain' for e in events))
+                self.assertTrue(any(e['id'] == 'second' and e['phase'] == 'consumer' for e in events))
                 if scenario == 'raw_write_failure':
                     self.assertFalse(next(e for e in events if e['id'] == 'first' and e['phase'] == 'source')['marker'])
-                    self.assertFalse(any(e['id'] == 'first' and e['phase'] in ('admission', 'domain') for e in events))
+                    self.assertFalse(any(e['id'] == 'first' and e['phase'] in ('admission', 'consumer') for e in events))
 
     def test_m4a_and_webm_remux_marker(self):
         for ext in ('m4a', 'webm'):
             with self.subTest(ext=ext):
-                run, events, archive, case = self.run_case('renamed', ext=ext)
+                run, events, archive, case = self.run_case('normal', ext=ext)
                 self.assertEqual(run.returncode, 0, run.stdout)
                 self.assert_normal_tail(run, events, archive)
                 self.assert_private_outputs(case)
-                paths = [e['runtime_filepath'] for e in events if e['phase'] == 'domain']
+                paths = [e['runtime_filepath'] for e in events if e['phase'] == 'consumer']
                 self.assertTrue(all(Path(p).suffix == ('.opus' if ext == 'webm' else '.m4a') for p in paths))
 
     def test_version_drift_is_explicit(self):
-        run, _, archive, _ = self.run_case('renamed', version='0.0.fixture')
+        run, _, archive, _ = self.run_case('normal', version='0.0.fixture')
         self.assertNotEqual(run.returncode, 0)
         self.assertIn('yt-dlp version drift', run.stdout)
         self.assertEqual(archive, [])
