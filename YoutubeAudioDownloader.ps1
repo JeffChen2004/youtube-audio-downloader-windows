@@ -1127,6 +1127,10 @@ function Add-TrackedPlaylist([string]$PlaylistUrl = '') {
 }
 
 function Start-TrackedPlaylistBatch([string[]]$ConfigPaths = @()) {
+    if (-not $Script:HeadlessMode -and (Test-MusicRenamerGuiBusy $Script:RenamerGuiSession)) {
+        Show-MusicRenamerGuiNotice '請先關閉本次開啟的 Music Renamer，再開始追蹤批次。'
+        return
+    }
     if ($Script:DownloadState -ne 'Idle') {
         [System.Windows.Forms.MessageBox]::Show('已有下載工作進行中。', '播放清單追蹤', 'OK', 'Information') | Out-Null
         return
@@ -1876,6 +1880,10 @@ function Start-Download {
         [string]$TrackerConfigPath = '',
         [string]$TrackerArchivePath = ''
     )
+    if (-not $Script:HeadlessMode -and (Test-MusicRenamerGuiBusy $Script:RenamerGuiSession)) {
+        Show-MusicRenamerGuiNotice '請先關閉本次開啟的 Music Renamer，再開始下載。'
+        return
+    }
     $url = if ($TrackerConfiguration) { [string]$TrackerConfiguration.playlist_url } else { $urlBox.Text.Trim() }
     if ([string]::IsNullOrWhiteSpace($url)) {
         [System.Windows.Forms.MessageBox]::Show('請貼上影片或播放清單網址。', '缺少網址', 'OK', 'Warning') | Out-Null
@@ -2179,6 +2187,7 @@ if ($Script:HeadlessMode) {
     exit $headlessExitCode
 }
 
+. (Join-Path $AppRoot 'integrations\music-renamer\MusicRenamerLauncher.ps1')
 $form = [System.Windows.Forms.Form]@{ Text = 'YouTube 音訊下載器'; Size = [System.Drawing.Size]::new(980, 760); StartPosition = 'CenterScreen'; MinimumSize = [System.Drawing.Size]::new(900,680); Font = [System.Drawing.Font]::new('Microsoft JhengHei UI', 10) }
 $tabControl = [System.Windows.Forms.TabControl]@{ Dock='Fill'; Padding=[System.Drawing.Point]::new(14,5) }
 $downloadTab = [System.Windows.Forms.TabPage]@{ Text='下載'; Padding=[System.Windows.Forms.Padding]::new(3) }
@@ -2544,6 +2553,7 @@ $probeButton.Add_Click({ $Script:GuiLogChannel='Download'; Check-Formats })
 $startButton.Add_Click({ $Script:GuiLogChannel='Download'; Start-Download })
 $cancelButton.Add_Click({ Show-DownloadControlDialog })
 $openButton.Add_Click({ New-Item -ItemType Directory -Force -Path $folderBox.Text | Out-Null; Start-Process explorer.exe $folderBox.Text })
+Initialize-MusicRenamerFolderHandoff
 $updateButton.Add_Click({ $Script:GuiLogChannel='Download'; Update-YtDlp })
 $trackAddButton.Add_Click({$playlistUrl=Show-TrackerUrlDialog;if($playlistUrl){$Script:GuiLogChannel='Tracker';Add-TrackedPlaylist $playlistUrl}})
 $trackEditButton.Add_Click({$path=Get-SelectedTrackerPath;if(-not $path){[System.Windows.Forms.MessageBox]::Show('請先選擇一個播放清單。','播放清單追蹤','OK','Information')|Out-Null;return};try{if(Show-TrackerEditDialog $path){$Script:GuiLogChannel='Tracker';Write-Log '[Tracker] 設定已更新。';Refresh-TrackedPlaylistGrid}}catch{[System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'編輯失敗','OK','Error')|Out-Null}})
