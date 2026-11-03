@@ -1,4 +1,4 @@
-<#
+﻿<#
   YouTube Audio Downloader (Windows)
   Downloads publicly accessible / account-authorized audio using yt-dlp and FFmpeg.
 #>
@@ -957,6 +957,115 @@ function Get-PremiumClientDiffResult($Diagnostic) {
     }
 }
 
+function Get-YtDlpVersion([string]$Path) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $Path
+    $info.Arguments = '--ignore-config --version'
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $version = $process.StandardOutput.ReadToEnd().Trim()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0 -or $version -notmatch '^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$') {
+            throw '無法驗證 yt-dlp executable 版本。'
+        }
+    } finally { $process.Dispose() }
+    return $version
+}
+
+function Replace-YtDlpExecutable([string]$Candidate, [string]$Path, [string]$Backup) {
+    [IO.File]::Replace($Candidate, $Path, $Backup)
+}
+
+function Install-YtDlpUpdate([string]$Path) {
+    $hadExecutable = Test-Path -LiteralPath $Path -PathType Leaf
+    $before = $null
+    if ($hadExecutable) {
+        try { $before = Get-YtDlpVersion $Path } catch { $before = $null }
+    }
+    try {
+        $release = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest' -ErrorAction Stop
+    } catch {
+        throw "下載失敗（官方 release 資訊）：$($_.Exception.Message)"
+    }
+    $target = [string]$release.tag_name
+    if ($target -notmatch '^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$') {
+        throw '驗證失敗：官方 release 版本無效。'
+    }
+    if ($before -and [version]$before -ge [version]$target) {
+        return "[Update] 不需更新：目前 $before，官方 stable $target。"
+    }
+
+    # Stage on the destination volume so promotion and rollback can use File.Replace.
+    $directory = Split-Path -Parent $Path
+    $null = New-Item -ItemType Directory -Force -Path $directory -ErrorAction Stop
+    $tempFile = Join-Path $directory ('yt-dlp-' + [guid]::NewGuid() + '.exe')
+    $backup = "$tempFile.bak"
+    $releaseUrl = "https://github.com/yt-dlp/yt-dlp/releases/download/$target"
+    try {
+        try {
+            $checksums = (Invoke-WebRequest -UseBasicParsing -Uri "$releaseUrl/SHA2-256SUMS" -ErrorAction Stop).Content
+            Invoke-WebRequest -UseBasicParsing -Uri "$releaseUrl/yt-dlp.exe" -OutFile $tempFile -ErrorAction Stop
+        } catch {
+            throw "下載失敗：$($_.Exception.Message)"
+        }
+        try {
+            if ($checksums -is [byte[]]) { $checksums = [Text.Encoding]::UTF8.GetString($checksums) }
+            $entries = [regex]::Matches($checksums, '(?m)^([a-fA-F0-9]{64})[ \t]+\*?yt-dlp\.exe\r?$')
+            if ($entries.Count -ne 1 -or (Get-FileHash -LiteralPath $tempFile -Algorithm SHA256 -ErrorAction Stop).Hash -ne $entries[0].Groups[1].Value) {
+                throw 'SHA-256 與官方 release 不符。'
+            }
+            if ((Get-YtDlpVersion $tempFile) -ne $target) { throw '候選 executable 版本不符。' }
+        } catch {
+            throw "驗證失敗：$($_.Exception.Message)"
+        }
+
+        if ($hadExecutable) {
+            try {
+                Replace-YtDlpExecutable $tempFile $Path $backup
+            } catch {
+                $replacementError = $_.Exception.Message
+                if (Test-Path -LiteralPath $backup -PathType Leaf) {
+                    if (Test-Path -LiteralPath $Path) {
+                        throw "替換失敗，現有目標未覆寫，舊檔備份保留於：$backup。$replacementError"
+                    }
+                    try { [IO.File]::Move($backup, $Path) }
+                    catch {
+                        throw "替換失敗，復原也失敗，舊檔備份保留於：$backup。$replacementError。$($_.Exception.Message)"
+                    }
+                    throw "替換失敗，已復原：$replacementError"
+                }
+                throw "替換失敗：$replacementError"
+            }
+        } else { [IO.File]::Move($tempFile, $Path) }
+        try {
+            $after = Get-YtDlpVersion $Path
+            if ($after -ne $target) { throw '安裝後 executable 版本不符。' }
+        } catch {
+            $verificationError = $_.Exception.Message
+            try {
+                if ($hadExecutable) { [IO.File]::Replace($backup, $Path, [NullString]::Value) }
+                else { [IO.File]::Delete($Path) }
+            } catch {
+                throw "安裝後驗證失敗，復原也失敗：$verificationError。備份位置（如有）：$backup。$($_.Exception.Message)"
+            }
+            throw "安裝後驗證失敗，已復原：$verificationError"
+        }
+        $cleanupWarning = $null
+        if ($hadExecutable) {
+            try { Remove-Item -LiteralPath $backup -Force -ErrorAction Stop }
+            catch { $cleanupWarning = "[Update] 警告：舊檔備份未刪除：$backup。$($_.Exception.Message)" }
+        }
+        if (-not $before) { $before = if ($hadExecutable) { 'Unknown' } else { '未安裝' } }
+        "[Update] yt-dlp 更新成功：$before -> $after"
+        if ($cleanupWarning) { $cleanupWarning }
+    } finally {
+        if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Update-YtDlp {
     if ($Script:ActiveProcess -and -not $Script:ActiveProcess.HasExited) {
         [System.Windows.Forms.MessageBox]::Show('下載進行中，無法更新 yt-dlp。', '請稍候', 'OK', 'Information') | Out-Null
@@ -964,14 +1073,7 @@ function Update-YtDlp {
     }
     $updateButton.Enabled = $false
     try {
-        New-Item -ItemType Directory -Force -Path $ToolsRoot | Out-Null
-        $tempFile = Join-Path $env:TEMP ('yt-dlp-' + [guid]::NewGuid() + '.exe')
-        try {
-            Write-Log '[Update] 正在從官方 release 下載最新版 yt-dlp…'
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile $tempFile
-            Copy-Item -LiteralPath $tempFile -Destination $YtDlp -Force
-        } finally { if (Test-Path $tempFile) { Remove-Item -LiteralPath $tempFile -Force } }
-        Write-Log "[Update] yt-dlp updated: $(Get-YtDlpVersion)"
+        Install-YtDlpUpdate $YtDlp | ForEach-Object { Write-Log $_ }
     } catch {
         Write-Log "[Update] 錯誤：$($_.Exception.Message)"
         [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'yt-dlp 更新失敗', 'OK', 'Error') | Out-Null
