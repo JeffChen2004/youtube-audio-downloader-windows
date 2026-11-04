@@ -1,6 +1,6 @@
 ﻿# GUI-only, session-owned handoff. No settings, Core adapter, or download Job Object.
 function New-MusicRenamerGuiSession {
-    return [pscustomobject]@{ Launcher=''; Pending=$false; Child=$null }
+    return [pscustomobject]@{ Checkout=''; Pending=$false; Child=$null }
 }
 
 function Test-MusicRenamerGuiBusy($Session) {
@@ -16,56 +16,44 @@ function Test-MusicRenamerGuiAdmission($Session, [string]$DownloadState, $Active
         -not (Test-MusicRenamerGuiBusy $Session))
 }
 
-function Assert-MusicRenamerGuiPath([string]$Path, [switch]$Launcher) {
+function Assert-MusicRenamerGuiPath([string]$Path) {
     # IsPathRooted alone accepts drive-relative/root-relative Windows paths.
     if ([string]::IsNullOrWhiteSpace($Path) -or
         $Path -notmatch '^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+\\[^\\/]+(?:[\\/]|$))') {
         throw '請指定已存在的絕對路徑；不會建立資料夾或使用預設位置。'
     }
-    if ($Launcher) {
-        if (-not [IO.File]::Exists($Path) -or [IO.Path]::GetExtension($Path) -ine '.ps1') {
-            throw '請選擇受信任的 Music Renamer 正式 PowerShell (.ps1) 入口。'
-        }
-    } elseif (-not [IO.Directory]::Exists($Path)) {
-        throw '目前輸入框必須指定已存在的資料夾；不會建立或猜測下載位置。'
+    if (-not [IO.Directory]::Exists($Path)) {
+        throw '資料夾必須已存在；不會建立或猜測下載位置。'
     }
 }
 
-function Start-MusicRenamerGuiProcess([string]$Launcher, [string]$Folder) {
-    Assert-MusicRenamerGuiPath $Launcher -Launcher
-    Assert-MusicRenamerGuiPath $Folder
-    # All executable text is fixed. Paths are data, never interpolated as code.
-    # No cmd bridge and no ExecutionPolicy override; effective policy still applies.
-    $bootstrap=@'
-$ErrorActionPreference='Stop'
-$ProgressPreference='SilentlyContinue'
-try {
-    $launcher=$env:YAD_RENAMER_GUI_LAUNCHER
-    $folder=$env:YAD_RENAMER_GUI_FOLDER
-    Remove-Item Env:YAD_RENAMER_GUI_LAUNCHER,Env:YAD_RENAMER_GUI_FOLDER
-    & $launcher -Folder $folder
-    if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
-    exit 0
-} catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
-    exit 1
+function Resolve-MusicRenamerGuiPython([string]$Checkout) {
+    Assert-MusicRenamerGuiPath $Checkout
+    if (-not [IO.File]::Exists((Join-Path $Checkout 'pyproject.toml')) -or
+        -not [IO.File]::Exists((Join-Path $Checkout 'src\music_renamer_gui\__main__.py'))) {
+        throw '所選目錄缺少 Music Renamer 專案結構。請選擇受信任的 checkout 根目錄。'
+    }
+    $python=Join-Path $Checkout '.venv\Scripts\python.exe'
+    if (-not [IO.File]::Exists($python) -or -not [IO.File]::Exists((Join-Path $Checkout '.venv\pyvenv.cfg'))) {
+        throw '找不到 Music Renamer 的 .venv\Scripts\python.exe 或 pyvenv.cfg。請先在該 checkout 建立專屬 GUI 環境。'
+    }
+    return $python
 }
-'@
+
+function Start-MusicRenamerGuiProcess([string]$Checkout, [string]$Folder) {
+    Assert-MusicRenamerGuiPath $Folder
     $info=[Diagnostics.ProcessStartInfo]::new()
-    $info.FileName=Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
-    $info.WorkingDirectory=Split-Path -Parent $Launcher
+    $info.FileName=Resolve-MusicRenamerGuiPython $Checkout
+    $info.WorkingDirectory=$Checkout
     $info.UseShellExecute=$false
     $info.CreateNoWindow=$true
     $info.RedirectStandardOutput=$true
     $info.RedirectStandardError=$true
     $info.StandardOutputEncoding=[Text.Encoding]::UTF8
     $info.StandardErrorEncoding=[Text.Encoding]::UTF8
-    # Child console output uses UTF-8, independent of the parent's code page.
-    $bootstrap="[Console]::OutputEncoding=[Text.UTF8Encoding]::new(`$false)`r`n"+$bootstrap
-    $info.Arguments='-NoLogo -NoProfile -NonInteractive -EncodedCommand '+
-        [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
-    $info.EnvironmentVariables['YAD_RENAMER_GUI_LAUNCHER']=$Launcher
-    $info.EnvironmentVariables['YAD_RENAMER_GUI_FOLDER']=$Folder
+    # -I ignores ambient Python paths. The GUI package and Qt must be installed
+    # in the selected environment; Python reports import failures via stderr.
+    $info.Arguments='-I -B -X utf8 -m music_renamer_gui --folder '+(ConvertTo-ProcessArgument $Folder)
     $process=[Diagnostics.Process]::new()
     $process.StartInfo=$info
     try {
@@ -85,13 +73,12 @@ function Receive-MusicRenamerGuiExit($Session) {
     } finally { $child.Process.Dispose(); $Session.Child=$null }
 }
 
-function Select-MusicRenamerGuiLauncher {
-    $picker=[System.Windows.Forms.OpenFileDialog]::new()
+function Select-MusicRenamerGuiCheckout {
+    $picker=[System.Windows.Forms.FolderBrowserDialog]::new()
     try {
-        $picker.Title='選擇受信任的 Music Renamer 正式入口（會執行此腳本）'
-        $picker.Filter='Music Renamer launcher (啟動 Music Renamer.ps1)|啟動 Music Renamer.ps1|PowerShell (*.ps1)|*.ps1'
-        $picker.CheckFileExists=$true
-        if ($picker.ShowDialog($form) -eq 'OK') { return $picker.FileName }
+        $picker.Description='請選擇受信任的 Music Renamer checkout（會執行該目錄的 Python 與已安裝的 GUI）。'
+        $picker.ShowNewFolderButton=$false
+        if ($picker.ShowDialog($form) -eq 'OK') { return $picker.SelectedPath }
         return $null
     } finally { $picker.Dispose() }
 }
@@ -136,11 +123,11 @@ function Invoke-MusicRenamerFolderHandoff {
     Update-MusicRenamerGuiControls
     try {
         Assert-MusicRenamerGuiPath $folder
-        $launcher=$Script:RenamerGuiSession.Launcher
-        if ([string]::IsNullOrEmpty($launcher)) { $launcher=Select-MusicRenamerGuiLauncher }
-        if ([string]::IsNullOrEmpty($launcher)) { return }
-        $child=Start-MusicRenamerGuiProcess $launcher $folder
-        $Script:RenamerGuiSession.Launcher=$launcher
+        $checkout=$Script:RenamerGuiSession.Checkout
+        if ([string]::IsNullOrEmpty($checkout)) { $checkout=Select-MusicRenamerGuiCheckout }
+        if ([string]::IsNullOrEmpty($checkout)) { return }
+        $child=Start-MusicRenamerGuiProcess $checkout $folder
+        $Script:RenamerGuiSession.Checkout=$checkout
         $Script:RenamerGuiSession.Child=$child
         Show-MusicRenamerGuiNotice '已送出目前資料夾的開啟請求（尚未確認 GUI 就緒）。請在 Renamer 手動掃描並確認。'
     } catch { Show-MusicRenamerGuiNotice ('啟動失敗：'+$_.Exception.Message) }
@@ -156,7 +143,7 @@ function Initialize-MusicRenamerFolderHandoff {
     $script:renamerFolderButton=[System.Windows.Forms.Button]@{
         Text='使用 Music Renamer 整理目前資料夾'; AutoSize=$true }
     $script:renamerFolderStatus=[System.Windows.Forms.Label]@{
-        Text='只交接目前輸入框的資料夾，不推定最近下載位置。首次需選擇受信任的 Renamer .ps1；不自動掃描或改名。'
+        Text='只交接目前輸入框的資料夾，不推定最近下載位置。首次需選擇受信任的 Renamer checkout（需已安裝 GUI 的 .venv）；不自動掃描或改名。'
         AutoSize=$true; MaximumSize=[System.Drawing.Size]::new(700,0) }
     $buttonLine.Controls.Add($renamerFolderButton)
     $buttonLine.SetFlowBreak($renamerFolderButton,$true)
@@ -168,6 +155,9 @@ function Initialize-MusicRenamerFolderHandoff {
         $result=Receive-MusicRenamerGuiExit $Script:RenamerGuiSession
         if ($null -ne $result) {
             $message='Renamer 程序已結束，Exit Code='+$result.ExitCode+'（不代表已執行改名）。'
+            if ($result.ExitCode -ne 0 -and $result.Stderr -match 'No module named [''"]?(?:music_renamer_gui|PySide6)\b') {
+                $message+=' 請確認選定 checkout 的 .venv 已安裝 Music Renamer GUI 與 Qt。'
+            }
             if ($result.Stderr) { $message+=' '+$result.Stderr.Trim() }
             Show-MusicRenamerGuiNotice $message
         }

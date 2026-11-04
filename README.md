@@ -33,7 +33,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\YoutubeAudioDownloader
 
 ## Music Renamer 資料夾交接（選用）
 
-下載並累積歌曲後，可按「使用 Music Renamer 整理目前資料夾」，首次明確選取受信任的正式 `啟動 Music Renamer.ps1`。入口只在本次 session 記住；交接目前輸入框中的既存絕對資料夾，不猜測最近下載位置或 Tracker 位置、不建立資料夾。
+下載並累積歌曲後，可按「使用 Music Renamer 整理目前資料夾」，首次選取受信任、已完成 GUI 安裝且具有專屬 `.venv` 的 Music Renamer checkout 資料夾。選擇只在本次 GUI Session 記住；以 `--folder` 交接目前輸入框中的既存絕對資料夾，不猜測最近下載位置或 Tracker 位置、不建立資料夾。
 
 Renamer 只會選取資料夾；請自行預覽、確認後批次改名。其 GUI Python runtime 由獨立 Renamer checkout 管理。Picker／本次開啟的 Renamer 存活期間，本 GUI 不開始新下載或 Tracker batch；關閉 Downloader 不會終止 Renamer。詳見 [folder handoff 說明](integrations/music-renamer/README.md)。
 

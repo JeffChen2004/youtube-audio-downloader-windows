@@ -22,12 +22,11 @@ The Download tab also provides **使用 Music Renamer 整理目前資料夾** ne
 folder-opening controls. Automatic post-download naming has been removed. This entry only opens the
 independent Renamer GUI; it does not rename files or change download accounting.
 
-The first click asks you to select a trusted Music Renamer **PowerShell** launcher
-(`啟動 Music Renamer.ps1`, B1 or later). Selecting a script authorizes executing
-it; the file name alone does not establish trust. The selection is remembered
-only for this Downloader session, never in `data/music-renamer.json`. Cancelling
-the picker does not start a process or save anything. No Core manifest lookup,
-automatic script search, shared installer, or GUI runtime installation is used.
+The first click asks you to select a trusted Music Renamer **checkout directory**.
+This authorizes running its Python executable and installed GUI code. The
+checkout must contain the Renamer project and its own `.venv` with Music Renamer
+GUI and Qt installed. The choice is remembered only for this Downloader session.
+Cancelling the picker starts no process and saves nothing.
 
 The handoff captures the exact current output-folder text. It requires an
 existing absolute directory: no creation, default `downloads` fallback, tracker
@@ -35,16 +34,15 @@ path inference, or assumption that this is the last job's destination. The
 Renamer GUI selects this folder only. You still scan/preview and confirm the
 batch yourself; Downloader does not request Scan, Rename, Undo, or settings saves.
 
-The selected checkout's B1 launcher owns GUI Python discovery: its own `.venv`
-first, then its documented Python fallback. Downloader's Core-only managed
-runtime is not a GUI runtime. Windows PowerShell 5.1 is launched explicitly with
-a fixed encoded bootstrap and child-only environment values; paths are not shell
-code, and no Batch bridge is involved. Effective Execution Policy still applies;
-this helper does not override it or change machine/user policy. A blocked script,
-missing GUI runtime, or other launch error is reported in the GUI handoff status
-and `[Renamer GUI]` log, separately from download/rename result events. Process
-creation is an opening request, not proof that the GUI is ready. Exit code zero
-does not prove that files were renamed.
+B2 runs that checkout's `.venv\Scripts\python.exe` directly with
+`-I -B -X utf8 -m music_renamer_gui --folder <absolute-folder>`. A missing runtime or
+package is reported in the handoff status and `[Renamer GUI]` log. To fix it,
+install the GUI in the chosen checkout's environment, then retry. B2 uses no
+system Python fallback, shell bridge, or policy override. This supports handoff
+from an already running Downloader GUI under Restricted. Launching Downloader's
+own `.ps1` still depends on PowerShell policy. Renamer's standalone `.ps1` and
+`.bat` remain available through their existing entry points. Process creation is
+an opening request and does not confirm GUI readiness or completed renaming.
 
 Handoff is available only when idle, without an active download process or a
 tracker batch/queue. The picker and owned Renamer process block new downloads
@@ -53,22 +51,20 @@ and diagnostic collection, these controls become available again. GUI polling
 does not block on the Renamer lifetime. Closing Downloader stops its polling,
 but does not kill Renamer or put it in the download kill-on-close Job Object.
 This coordination does not lock folders against separate scheduled workers,
-other Downloader/Renamer instances, or external tools. If the selected launcher
+other Downloader/Renamer instances, or external tools. If the selected checkout
 is moved, restart this session to choose its new location.
 
-Focused verification uses empty folders, fake launchers, isolated application
-data, and (optionally) the separate Renamer checkout's committed B1 test probe:
+Focused verification uses an isolated fixture venv and empty folders. Run from
+a Windows PowerShell 5.1 session that allows local test scripts:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File tests/music-renamer/B2.Tests.ps1 `
-  -EvidenceRoot D:\isolated-tests\b2-new-run `
-  -RenamerRoot D:\path\to\music-renamer
+.\tests\music-renamer\B2.Tests.ps1 -EvidenceRoot D:\isolated-tests\b2-new-run
 ```
 
-`EvidenceRoot` must be a new directory. This test command's policy bypass is
-process-local; the production helper has no policy override. Reports distinguish
-PowerShell transport, actual Python validation, and native Qt GUI folder
-selection. No media or real download is required.
+`EvidenceRoot` must be new. The test requires Python with `venv` support, either
+available to the test runner or supplied via `-RenamerRoot`. The fixture verifies
+Windows argv and process handling. Verify the real Qt window and lifecycle
+separately with an installed Renamer checkout. No media is required.
 
 ## Lean download regression
 

@@ -49,9 +49,9 @@
 ## External integration boundaries
 
 - Downloader does not perform post-download renaming or load Music Renamer Core. Retired automatic-naming settings must not authorize work; retain old user files without rewriting or deleting them, and reject retired CLI opt-in explicitly.
-- Music Renamer folder handoff is an explicit GUI action using an existing absolute directory and a session-selected trusted PowerShell launcher. Do not create a folder, infer a recent/tracker destination, or request automatic Scan, Rename, Undo, or settings persistence.
+- Music Renamer folder handoff is an explicit GUI action using an existing absolute directory and a trusted Renamer checkout selected for the current GUI session. B2 runs the fixed GUI module with the dedicated `.venv` Python in that checkout, without invoking the Renamer `.ps1` or falling back to system Python. Do not create a folder, infer a recent/tracker destination, or request automatic Scan, Rename, Undo, or settings persistence.
 - Keep the independently launched Renamer outside download Job Objects and stop/close cleanup. Block this GUI's new downloads/tracker batches while picker or Renamer ownership is active; this is not a cross-instance filesystem lock.
-- The Renamer launcher owns its GUI runtime discovery. Do not substitute a Downloader runtime or load another application's GUI dependencies during Downloader/headless startup.
+- The selected checkout provides its GUI runtime. Do not substitute a Downloader runtime or load another application's GUI dependencies during Downloader/headless startup.
 - Do not treat an integration design, adapter class, settings schema, transport protocol, or failure-statistics model as existing behavior until it has been implemented and verified in this repository.
 
 ## Runtime and sensitive data
