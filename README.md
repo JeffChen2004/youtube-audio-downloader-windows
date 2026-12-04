@@ -125,6 +125,7 @@ GUI 的「播放清單追蹤」Tab 可：
 - 查看上次檢查／成功時間、Auth Mode、輸出資料夾及 archive 項目數
 - 立即檢查全部或選定的 tracker
 - 管理 Windows 自動追蹤排程
+- 匯出及還原 Tracker 設定與 yt-dlp Archive
 
 「啟用播放清單」只決定 Monitor 執行時是否檢查該清單；「自動追蹤」則決定 Windows 是否定期啟動 Monitor，兩者是不同設定。
 
@@ -136,6 +137,16 @@ data/tracked-playlists/<playlist_id>.archive.txt
 ```
 
 這些檔案可能包含私人播放清單、輸出路徑與觀看／下載狀態，因此不納入 Git。公開格式範例見 [`examples/tracked-playlist.example.json`](examples/tracked-playlist.example.json)。
+
+### Tracker 備份與還原
+
+1. 在「播放清單追蹤」選擇「匯出備份」，將 Tracker 設定和 Archive 儲存為新的 ZIP。
+2. 在目標 Downloader 選擇「匯入備份」，開啟 ZIP 並核對預覽。孤立 Archive 也會顯示，還原時會保留原檔。
+3. 為每個 Tracker 指定既存的絕對下載路徑與認證方式，再按「確認還原」。還原後 Tracker 預設停用，請核對設定後再啟用。Windows 排程需另行設定。
+
+備份不含媒體、舊下載路徑、Cookie 或舊認證設定。Archive 只是 yt-dlp 的記錄，仍需另外移轉及確認媒體檔案。ZIP 未加密，請妥善保存。
+
+若目標已有同名 Tracker 或 Archive，會拒絕整批匯入。儲存區忙碌時，可在相關作業結束後重試。多檔還原不保證跨檔原子性或當機復原。若介面回報回復不完整，請先檢查列出的殘留路徑。詳見 [Tracker 備份與還原契約](docs/tracker-backup.md)。
 
 ## Headless Monitor
 
@@ -208,8 +219,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PlaylistMonitorTask.ps
 
 後續順序：
 
-1. Tracker／Archive 備份還原與換機移轉。
-2. yt-dlp 更新及依賴管理。
+1. Tracker／Archive 備份還原與換機移轉（Phase 3B 已完成）。
+2. yt-dlp 更新及依賴管理（下一步，Phase 4）。
 3. WinForms GUI 使用體驗與外觀優化。
 4. Downloader 私人 Portable 打包與 Renamer EXE 交接。
 5. 換機及升級驗收。

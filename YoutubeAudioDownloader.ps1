@@ -1138,7 +1138,7 @@ function Get-TrackedPlaylistSnapshot {
                 # An empty playlist legitimately produces no archive entries.
                 [System.IO.File]::WriteAllText($temporaryArchive, '', [System.Text.UTF8Encoding]::new($false))
             }
-            Move-Item -LiteralPath $temporaryArchive -Destination $InitializeArchivePath -Force
+            Move-Item -LiteralPath $temporaryArchive -Destination $InitializeArchivePath -Force -ErrorAction Stop
             $temporaryArchive = ''
         }
         return [pscustomobject]@{
@@ -1178,6 +1178,7 @@ function Add-TrackedPlaylist([string]$PlaylistUrl = '') {
     }
     $mode = Show-TrackerAddModeDialog
     if (-not $mode) { return }
+    $trackerLease = $null
     try {
         $trackAddButton.Enabled = $false
         Ensure-Tools
@@ -1188,6 +1189,7 @@ function Add-TrackedPlaylist([string]$PlaylistUrl = '') {
         # this script, creates every archive entry.
         $snapshot = Get-TrackedPlaylistSnapshot $url $authentication
         $paths = Get-TrackedPlaylistStatePaths $snapshot.PlaylistId
+        $trackerLease = Enter-TrackedPlaylistStorage
         if ((Test-Path -LiteralPath $paths.ConfigPath) -or (Test-Path -LiteralPath $paths.ArchivePath)) {
             $choice = [System.Windows.Forms.MessageBox]::Show("播放清單 $($snapshot.PlaylistId) 已在追蹤清單中。要取代現有設定與初始狀態嗎？", '確認取代', 'YesNo', 'Warning')
             if ($choice -ne [System.Windows.Forms.DialogResult]::Yes) { return }
@@ -1206,7 +1208,9 @@ function Add-TrackedPlaylist([string]$PlaylistUrl = '') {
         $destination = $folderBox.Text.Trim()
         if ([string]::IsNullOrWhiteSpace($destination)) { $destination = $OutputRoot }
         $configuration = New-TrackedPlaylistConfiguration -PlaylistId $snapshot.PlaylistId -PlaylistUrl $url -PlaylistTitle $snapshot.PlaylistTitle -OutputFolder $destination -Authentication $authentication -QualityMode $qualityModeBox.SelectedItem.ToString() -AudioFormat $formatBox.SelectedItem.ToString().ToLowerInvariant() -TranscodeQuality $qualityBox.SelectedItem.ToString()
-        Save-TrackedPlaylistConfiguration $configuration $paths.ConfigPath
+        Save-TrackedPlaylistConfiguration $configuration $paths.ConfigPath $trackerLease
+        $trackerLease.Dispose()
+        $trackerLease = $null
         Write-Log "[Tracker] 已加入：$($snapshot.PlaylistTitle)"
         Write-Log "[Tracker] Playlist ID: $($snapshot.PlaylistId)"
         Write-Log "[Tracker] Archive: $($paths.ArchivePath)"
@@ -1221,6 +1225,7 @@ function Add-TrackedPlaylist([string]$PlaylistUrl = '') {
         Write-Log "[Tracker] Reason: $($_.Exception.Message)"
         [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '加入追蹤失敗', 'OK', 'Error') | Out-Null
     } finally {
+        if ($trackerLease) { $trackerLease.Dispose() }
         $trackAddButton.Enabled = $true
         if (Get-Command Refresh-TrackedPlaylistGrid -ErrorAction SilentlyContinue) { Refresh-TrackedPlaylistGrid }
     }
@@ -1264,10 +1269,14 @@ function Start-NextTrackedPlaylistCheck {
 }
 
 function Invoke-TrackedPlaylistCheck([string]$ConfigPath) {
+    $trackerLease = $null
     try {
+        $trackerLease = Enter-TrackedPlaylistStorage
         $configuration = Read-TrackedPlaylistConfiguration $ConfigPath
         if (-not [bool]$configuration.enabled) {
             Write-Log "[Tracker] 已停用，跳過：$($configuration.playlist_title)"
+            $trackerLease.Dispose()
+            $trackerLease = $null
             Start-NextTrackedPlaylistCheck
             return
         }
@@ -1276,12 +1285,18 @@ function Invoke-TrackedPlaylistCheck([string]$ConfigPath) {
         Write-Log "[Tracker] Playlist ID: $($configuration.playlist_id)"
         Write-Log "[Tracker] Auth: $($configuration.auth_mode)"
         Write-Log "[Tracker] Archive: $($paths.ArchivePath)"
-        Start-Download -TrackerConfiguration $configuration -TrackerConfigPath $ConfigPath -TrackerArchivePath $paths.ArchivePath
+        Start-Download -TrackerConfiguration $configuration -TrackerConfigPath $ConfigPath -TrackerArchivePath $paths.ArchivePath -TrackerLease $trackerLease
     } catch {
         Write-Log '[Tracker] Check failed before playlist processing'
         Write-Log "[Tracker] Reason: $($_.Exception.Message)"
-        try { Update-TrackedPlaylistTimestamps $ConfigPath $false } catch { Write-Log "[Tracker] 無法更新檢查時間：$($_.Exception.Message)" }
+        if ($trackerLease) {
+            try { Update-TrackedPlaylistTimestamps $ConfigPath $false $trackerLease } catch { Write-Log "[Tracker] 無法更新檢查時間：$($_.Exception.Message)" }
+            finally { $trackerLease.Dispose(); $trackerLease = $null }
+        }
+        if ($Script:HeadlessMode) { throw }
         Start-NextTrackedPlaylistCheck
+    } finally {
+        if ($trackerLease -and $Script:DownloadContext.TrackerLease -ne $trackerLease) { $trackerLease.Dispose() }
     }
 }
 
@@ -1780,8 +1795,9 @@ function Complete-DownloadSession($Context) {
         if ($Context.TrackerConfiguration) {
             $trackerSuccessful = $jobProjection.status -eq 'completed'
             Write-TrackedPlaylistSummary $Context.TrackerConfiguration $Context.Statistics $Script:DownloadCancelled $processFailed
-            try { Update-TrackedPlaylistTimestamps $Context.TrackerConfigPath $trackerSuccessful }
+            try { Update-TrackedPlaylistTimestamps $Context.TrackerConfigPath $trackerSuccessful $Context.TrackerLease }
             catch { Write-Log "[Tracker] 無法更新檢查時間：$($_.Exception.Message)" }
+            finally { if ($Context.TrackerLease) { $Context.TrackerLease.Dispose() } }
             if ($Script:HeadlessMode) {
                 $Script:HeadlessLastResult = [pscustomobject]@{
                     success = $trackerSuccessful
@@ -1849,7 +1865,8 @@ function Start-Download {
     param(
         $TrackerConfiguration = $null,
         [string]$TrackerConfigPath = '',
-        [string]$TrackerArchivePath = ''
+        [string]$TrackerArchivePath = '',
+        [IO.FileStream]$TrackerLease
     )
     if (-not $Script:HeadlessMode -and (Test-MusicRenamerGuiBusy $Script:RenamerGuiSession)) {
         Show-MusicRenamerGuiNotice '請先關閉本次開啟的 Music Renamer，再開始下載。'
@@ -2024,6 +2041,7 @@ function Start-Download {
             TrackerConfiguration = $TrackerConfiguration
             TrackerConfigPath = $TrackerConfigPath
             TrackerArchivePath = $TrackerArchivePath
+            TrackerLease = $TrackerLease
             NextHealthCheck = (Get-Date).AddSeconds(5)
             RetryAt = $null
             HealthRequest = $null
@@ -2047,6 +2065,7 @@ function Start-Download {
             [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '下載失敗', 'OK', 'Error') | Out-Null
         }
         Close-DownloadJob
+        if ($TrackerLease -and $Script:ActiveProcess) { $Script:ActiveProcess.WaitForExit() }
         if ($providerSession) { Stop-PoTokenProvider }
         $Script:ActiveProcess = $null
         $Script:SuspendedDownloadPids = @()
@@ -2068,7 +2087,8 @@ function Start-Download {
                     reason = $_.Exception.Message
                 }
             }
-            try { Update-TrackedPlaylistTimestamps $TrackerConfigPath $false } catch { Write-Log "[Tracker] 無法更新檢查時間：$($_.Exception.Message)" }
+            try { Update-TrackedPlaylistTimestamps $TrackerConfigPath $false $TrackerLease } catch { Write-Log "[Tracker] 無法更新檢查時間：$($_.Exception.Message)" }
+            finally { if ($TrackerLease) { $TrackerLease.Dispose() } }
             Start-NextTrackedPlaylistCheck
         }
     }
@@ -2076,6 +2096,15 @@ function Start-Download {
 
 function Write-HeadlessDownloadResult([string]$Path, $Result) {
     if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    $inputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($HeadlessTrackedConfig)
+    $stateRoot = [IO.Path]::GetFullPath($Script:TrackedPlaylistsRoot).TrimEnd('\') + '\'
+    if ($fullPath.StartsWith($stateRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        $fullPath -ieq $inputPath -or
+        $fullPath -match '(?i)[\\/]data[\\/]tracked-playlists[\\/]') {
+        throw 'Headless result output cannot target Tracker state.'
+    }
     $directory = Split-Path -Parent $Path
     if (-not [string]::IsNullOrWhiteSpace($directory)) { New-Item -ItemType Directory -Force -Path $directory | Out-Null }
     $temporaryPath = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
@@ -2098,8 +2127,14 @@ if ($Script:HeadlessMode) {
     $downloadTimer | Add-Member -MemberType ScriptMethod -Name Stop -Value { }
 
     $headlessExitCode = 1
+    $externalConfigLease = $null
     try {
         $resolvedConfigPath = (Resolve-Path -LiteralPath $HeadlessTrackedConfig).Path
+        $configDirectory = [IO.Path]::GetDirectoryName($resolvedConfigPath)
+        if ($configDirectory -ine $Script:TrackedPlaylistsRoot) {
+            # Direct callers may supply a config from another checkout.
+            $externalConfigLease = Enter-TrackedPlaylistStorage $configDirectory
+        }
         Invoke-TrackedPlaylistCheck $resolvedConfigPath
         if (-not $Script:HeadlessLastResult) {
             throw 'Headless tracker 沒有產生執行結果。'
@@ -2116,6 +2151,8 @@ if ($Script:HeadlessMode) {
             reason = $_.Exception.Message
         }
         $headlessExitCode = 1
+    } finally {
+        if ($externalConfigLease) { $externalConfigLease.Dispose() }
     }
     $loadedAssemblyNames = @([AppDomain]::CurrentDomain.GetAssemblies() | ForEach-Object { $_.GetName().Name })
     $resultEnvelope = [ordered]@{
@@ -2161,6 +2198,10 @@ $form.Add_FormClosed({
         Stop-DownloadProcessTree
     }
     Close-DownloadJob
+    if ($Script:DownloadContext.TrackerLease) {
+        if ($Script:ActiveProcess) { $Script:ActiveProcess.WaitForExit() }
+        $Script:DownloadContext.TrackerLease.Dispose()
+    }
     if ($Script:PoTokenProviderProcess -and -not $Script:PoTokenProviderProcess.Process.HasExited) {
         $Script:PoTokenProviderProcess.Process.Kill()
     }
@@ -2254,7 +2295,9 @@ $trackToggleButton = [System.Windows.Forms.Button]@{ Text='啟用 / 停用'; Aut
 $trackRemoveButton = [System.Windows.Forms.Button]@{ Text='移除'; AutoSize=$true }
 $trackSelectedButton = [System.Windows.Forms.Button]@{ Text='檢查選取項目'; AutoSize=$true }
 $trackCheckButton = [System.Windows.Forms.Button]@{ Text='立即檢查全部'; AutoSize=$true }
-$trackerButtonLine.Controls.AddRange(@($trackAddButton,$trackEditButton,$trackToggleButton,$trackRemoveButton,$trackSelectedButton,$trackCheckButton))
+$trackExportButton = [System.Windows.Forms.Button]@{ Text='匯出備份'; AutoSize=$true }
+$trackImportButton = [System.Windows.Forms.Button]@{ Text='匯入備份'; AutoSize=$true }
+$trackerButtonLine.Controls.AddRange(@($trackAddButton,$trackEditButton,$trackToggleButton,$trackRemoveButton,$trackSelectedButton,$trackCheckButton,$trackExportButton,$trackImportButton))
 $trackerPanel.Controls.Add($trackerButtonLine,0,1)
 
 $automationGroup = [System.Windows.Forms.GroupBox]@{ Text='自動追蹤'; Dock='Fill'; AutoSize=$true; Padding=[System.Windows.Forms.Padding]::new(10); Margin=[System.Windows.Forms.Padding]::new(3,0,3,8) }
@@ -2385,10 +2428,15 @@ function Show-TrackerEditDialog([string]$ConfigPath) {
     try {
         if($dialog.ShowDialog($form)-ne 'OK'){return $false}
         if([string]::IsNullOrWhiteSpace($title.Text)-or[string]::IsNullOrWhiteSpace($url.Text)-or[string]::IsNullOrWhiteSpace($folder.Text)){throw '名稱、網址與輸出資料夾不可為空白。'}
-        $c.playlist_title=$title.Text.Trim();$c.playlist_url=$url.Text.Trim();$c.output_folder=$folder.Text.Trim();$c.auth_mode=[string]$auth.SelectedItem
-        $c.cookie_file_path=$(if($c.auth_mode-eq'CookieFile'){$cookie.Text.Trim()}else{''});$c.browser=$(if($c.auth_mode-eq'Browser'){[string]$browser.SelectedItem}else{''})
-        $c.quality_mode=[string]$mode.SelectedItem;$c.audio_format=[string]$audio.SelectedItem;$c.transcode_quality=[string]$bitrate.SelectedItem
-        Save-TrackedPlaylistConfiguration $c $ConfigPath
+        $trackerLease = Enter-TrackedPlaylistStorage
+        try {
+            $current = Read-TrackedPlaylistConfiguration $ConfigPath
+            if ($current.created_at -ne $c.created_at) { throw '追蹤設定已被替換，請重新開啟編輯視窗。' }
+            $current.playlist_title=$title.Text.Trim();$current.playlist_url=$url.Text.Trim();$current.output_folder=$folder.Text.Trim();$current.auth_mode=[string]$auth.SelectedItem
+            $current.cookie_file_path=$(if($current.auth_mode-eq'CookieFile'){$cookie.Text.Trim()}else{''});$current.browser=$(if($current.auth_mode-eq'Browser'){[string]$browser.SelectedItem}else{''})
+            $current.quality_mode=[string]$mode.SelectedItem;$current.audio_format=[string]$audio.SelectedItem;$current.transcode_quality=[string]$bitrate.SelectedItem
+            Save-TrackedPlaylistConfiguration $current $ConfigPath $trackerLease
+        } finally { $trackerLease.Dispose() }
         return $true
     } finally {$dialog.Dispose()}
 }
@@ -2500,10 +2548,56 @@ Initialize-MusicRenamerFolderHandoff
 $updateButton.Add_Click({ $Script:GuiLogChannel='Download'; Update-YtDlp })
 $trackAddButton.Add_Click({$playlistUrl=Show-TrackerUrlDialog;if($playlistUrl){$Script:GuiLogChannel='Tracker';Add-TrackedPlaylist $playlistUrl}})
 $trackEditButton.Add_Click({$path=Get-SelectedTrackerPath;if(-not $path){[System.Windows.Forms.MessageBox]::Show('請先選擇一個播放清單。','播放清單追蹤','OK','Information')|Out-Null;return};try{if(Show-TrackerEditDialog $path){$Script:GuiLogChannel='Tracker';Write-Log '[Tracker] 設定已更新。';Refresh-TrackedPlaylistGrid}}catch{[System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'編輯失敗','OK','Error')|Out-Null}})
-$trackToggleButton.Add_Click({$path=Get-SelectedTrackerPath;if(-not $path){[System.Windows.Forms.MessageBox]::Show('請先選擇一個播放清單。','播放清單追蹤','OK','Information')|Out-Null;return};try{$c=Read-TrackedPlaylistConfiguration $path;$c.enabled=-not[bool]$c.enabled;Save-TrackedPlaylistConfiguration $c $path;$Script:GuiLogChannel='Tracker';Write-Log "[Tracker] $($c.playlist_title)：$(if($c.enabled){'已啟用'}else{'已停用'})";Refresh-TrackedPlaylistGrid}catch{[System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'更新失敗','OK','Error')|Out-Null}})
-$trackRemoveButton.Add_Click({$path=Get-SelectedTrackerPath;if(-not $path){[System.Windows.Forms.MessageBox]::Show('請先選擇一個播放清單。','播放清單追蹤','OK','Information')|Out-Null;return};try{$c=Read-TrackedPlaylistConfiguration $path;$choice=[System.Windows.Forms.MessageBox]::Show("只移除追蹤設定「$($c.playlist_title)」嗎？`r`n已下載音訊與 archive 都會保留。",'確認移除','YesNo','Warning');if($choice-eq'Yes'){Remove-Item -LiteralPath $path -Force;$Script:GuiLogChannel='Tracker';Write-Log "[Tracker] 已移除設定：$($c.playlist_title)；archive 與音訊均保留。";Refresh-TrackedPlaylistGrid}}catch{[System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'移除失敗','OK','Error')|Out-Null}})
+$trackToggleButton.Add_Click({
+    $path = Get-SelectedTrackerPath
+    if (-not $path) {
+        [System.Windows.Forms.MessageBox]::Show('請先選擇一個播放清單。','播放清單追蹤','OK','Information') | Out-Null
+        return
+    }
+    $lease = $null
+    try {
+        $lease = Enter-TrackedPlaylistStorage
+        $c = Read-TrackedPlaylistConfiguration $path
+        $c.enabled = -not [bool]$c.enabled
+        Save-TrackedPlaylistConfiguration $c $path $lease
+        $Script:GuiLogChannel = 'Tracker'
+        Write-Log "[Tracker] $($c.playlist_title)：$(if($c.enabled){'已啟用'}else{'已停用'})"
+        Refresh-TrackedPlaylistGrid
+    } catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'更新失敗','OK','Error') | Out-Null }
+    finally { if ($lease) { $lease.Dispose() } }
+})
+$trackRemoveButton.Add_Click({
+    $path = Get-SelectedTrackerPath
+    if (-not $path) {
+        [System.Windows.Forms.MessageBox]::Show('請先選擇一個播放清單。','播放清單追蹤','OK','Information') | Out-Null
+        return
+    }
+    $lease = $null
+    try {
+        $lease = Enter-TrackedPlaylistStorage
+        $c = Read-TrackedPlaylistConfiguration $path
+        $choice = [System.Windows.Forms.MessageBox]::Show("只移除追蹤設定「$($c.playlist_title)」嗎？`r`n已下載音訊與 archive 都會保留。",'確認移除','YesNo','Warning')
+        if ($choice -eq 'Yes') {
+            Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+            $Script:GuiLogChannel = 'Tracker'
+            Write-Log "[Tracker] 已移除設定：$($c.playlist_title)；archive 與音訊均保留。"
+            Refresh-TrackedPlaylistGrid
+        }
+    } catch { [System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'移除失敗','OK','Error') | Out-Null }
+    finally { if ($lease) { $lease.Dispose() } }
+})
 $trackSelectedButton.Add_Click({$path=Get-SelectedTrackerPath;if(-not $path){[System.Windows.Forms.MessageBox]::Show('請先選擇一個播放清單。','播放清單追蹤','OK','Information')|Out-Null;return};$Script:GuiLogChannel='Tracker';$trackSelectedButton.Enabled=$false;Start-TrackedPlaylistBatch @($path);if(-not $Script:TrackerBatchActive){$trackSelectedButton.Enabled=$true}})
 $trackCheckButton.Add_Click({$Script:GuiLogChannel='Tracker';$trackSelectedButton.Enabled=$false;Start-TrackedPlaylistBatch;if(-not $Script:TrackerBatchActive){$trackSelectedButton.Enabled=$true}})
+$trackExportButton.Add_Click({
+    . (Join-Path $AppRoot 'PlaylistTrackerBackup.ps1')
+    . (Join-Path $AppRoot 'PlaylistTrackerBackupGui.ps1')
+    Show-TrackerBackupExport $form
+})
+$trackImportButton.Add_Click({
+    . (Join-Path $AppRoot 'PlaylistTrackerBackup.ps1')
+    . (Join-Path $AppRoot 'PlaylistTrackerBackupGui.ps1')
+    Show-TrackerBackupImport $form
+})
 $scheduleModeBox.Add_SelectedIndexChanged({Update-ScheduleModeControls})
 $taskApplyButton.Add_Click({Apply-ScheduleFromGui})
 $taskRemoveButton.Add_Click({Invoke-PlaylistMonitorTaskCommand '-Remove'})

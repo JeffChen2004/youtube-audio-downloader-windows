@@ -51,6 +51,7 @@
 - Isolate ordinary item and tracker failures so unrelated later items or trackers can continue. Fatal authentication, configuration, provider, or user-stop conditions may terminate the affected job and must not fall back to a weaker mode.
 - Let yt-dlp own archive membership and duplicate protection; do not infer or rewrite archive success from filenames or output-folder contents.
 - Preserve noninteractive scheduled execution and single-instance Monitor behavior.
+- Tracker mutations and backup/restore share the per-store file lease. Hold it through asynchronous yt-dlp archive writes and final timestamp persistence. See `docs/tracker-backup.md` for the write boundaries and recovery contract.
 
 ## External integration boundaries
 

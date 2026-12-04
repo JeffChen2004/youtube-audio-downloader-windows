@@ -118,9 +118,17 @@ Assert ($env:YAD_MUSIC_RENAMER_CONFIG -eq 'stale-enabled') 'download child sanit
 . (Join-Path $repo 'integrations/music-renamer/MusicRenamerLauncher.ps1')
 $Script:RenamerGuiSession=New-MusicRenamerGuiSession
 $Script:HeadlessMode=$false;$env:LEAN_DELAY='10000'
-Start-Download -TrackerConfiguration $configuration -TrackerConfigPath 'fixture-only' -TrackerArchivePath $archive
+Initialize-PlaylistTrackerStorage $app
+$trackerFixture = New-TrackedPlaylistConfiguration LEAN_GUI 'fixture:no-network' 'fixture' $OutputRoot @{Mode='None'} '重新編碼' 'opus' '192K'
+$trackerPaths = Get-TrackedPlaylistStatePaths LEAN_GUI
+Save-TrackedPlaylistConfiguration $trackerFixture $trackerPaths.ConfigPath
+Invoke-TrackedPlaylistCheck $trackerPaths.ConfigPath
 $owned=$Script:ActiveProcess
 Assert ($Script:DownloadState -eq 'Running' -and $null -ne $owned) 'controlled child started under download Job Object'
+$blockedLease=$false
+try { $extraLease=Enter-TrackedPlaylistStorage; $extraLease.Dispose() }
+catch { $blockedLease=$_.Exception.Message -like '*storage is busy*' }
+Assert $blockedLease 'GUI tracker entry retains storage lease while native child runs'
 Assert (Suspend-DownloadProcess) 'production pause succeeds'
 Assert ($Script:DownloadState -eq 'Paused') 'pause state retained'
 Assert (Resume-DownloadProcess) 'production resume succeeds'
@@ -132,6 +140,9 @@ while($Script:DownloadState -ne 'Idle' -and [DateTime]::UtcNow -lt $deadline) {
 }
 Assert ($Script:DownloadState -eq 'Idle' -and $Script:DownloadCancelled -and $Script:DownloadJobHandle -eq [IntPtr]::Zero) 'cancel cleanup closes Job Object and returns idle'
 Assert (-not $script:timestampSuccess) 'cancelled tracker is not recorded successful'
+$extraLease=Enter-TrackedPlaylistStorage
+$extraLease.Dispose()
+Assert $true 'GUI tracker cancellation releases storage lease'
 foreach($failure in @('provider','authentication')) {
     Start-Download -TrackerConfiguration $configuration -TrackerConfigPath 'fixture-only' -TrackerArchivePath $archive
     $owned=$Script:ActiveProcess;$context=$Script:DownloadContext

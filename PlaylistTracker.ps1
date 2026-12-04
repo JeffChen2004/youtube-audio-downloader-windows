@@ -11,6 +11,19 @@ function Initialize-PlaylistTrackerStorage([string]$ApplicationRoot) {
     New-Item -ItemType Directory -Force -Path $Script:TrackedPlaylistsRoot | Out-Null
 }
 
+function Enter-TrackedPlaylistStorage([string]$Root = $Script:TrackedPlaylistsRoot) {
+    # A persistent file, never deleted or replaced. The OS arbitrates sharing
+    # across GUI, workers and sessions that open the same state directory.
+    $path = Join-Path $Root '.tracker-state.lock'
+    try {
+        return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch [IO.IOException] {
+        $failure = [IO.IOException]::new('Tracker storage is busy or its lock is unavailable. Retry after the active operation ends.', $_.Exception)
+        $failure.Data['TrackerBackupFailure'] = 'StorageUnavailable'
+        throw $failure
+    }
+}
+
 function Get-TrackedPlaylistStatePaths([string]$PlaylistId) {
     if ([string]::IsNullOrWhiteSpace($PlaylistId)) { throw '播放清單 ID 不可為空白。' }
     $safeId = [regex]::Replace($PlaylistId, '[^A-Za-z0-9_.-]', '_')
@@ -21,22 +34,26 @@ function Get-TrackedPlaylistStatePaths([string]$PlaylistId) {
     }
 }
 
-function Save-TrackedPlaylistConfiguration($Configuration, [string]$Path) {
-    $directory = Split-Path -Parent $Path
-    New-Item -ItemType Directory -Force -Path $directory | Out-Null
-    $temporaryPath = Join-Path $directory (([System.IO.Path]::GetFileName($Path)) + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
+function Save-TrackedPlaylistConfiguration($Configuration, [string]$Path, [IO.FileStream]$Lease) {
+    $ownedLease = if (-not $Lease) { Enter-TrackedPlaylistStorage }
+    $temporaryPath = $null
     try {
+        $directory = Split-Path -Parent $Path
+        New-Item -ItemType Directory -Force -Path $directory -ErrorAction Stop | Out-Null
+        $temporaryPath = Join-Path $directory (([System.IO.Path]::GetFileName($Path)) + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
         $json = $Configuration | ConvertTo-Json -Depth 8
         [System.IO.File]::WriteAllText($temporaryPath, $json + "`r`n", [System.Text.UTF8Encoding]::new($false))
-        Move-Item -LiteralPath $temporaryPath -Destination $Path -Force
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporaryPath, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($temporaryPath, $Path) }
     } finally {
-        if (Test-Path -LiteralPath $temporaryPath) { Remove-Item -LiteralPath $temporaryPath -Force }
+        try { if ($temporaryPath) { [IO.File]::Delete($temporaryPath) } }
+        finally { if ($ownedLease) { $ownedLease.Dispose() } }
     }
 }
 
 function Read-TrackedPlaylistConfiguration([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "找不到追蹤設定：$Path" }
-    $configuration = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    $configuration = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
     foreach ($required in @('playlist_id', 'playlist_url', 'playlist_title', 'enabled', 'output_folder', 'auth_mode', 'created_at', 'last_checked_at', 'last_success_at')) {
         if ($configuration.PSObject.Properties.Name -notcontains $required) { throw "追蹤設定缺少欄位：$required" }
     }
@@ -95,10 +112,14 @@ function New-TrackedPlaylistConfiguration {
     }
 }
 
-function Update-TrackedPlaylistTimestamps([string]$ConfigPath, [bool]$Successful) {
-    $configuration = Read-TrackedPlaylistConfiguration $ConfigPath
-    $now = (Get-Date).ToUniversalTime().ToString('o')
-    $configuration.last_checked_at = $now
-    if ($Successful) { $configuration.last_success_at = $now }
-    Save-TrackedPlaylistConfiguration $configuration $ConfigPath
+function Update-TrackedPlaylistTimestamps([string]$ConfigPath, [bool]$Successful, [IO.FileStream]$Lease) {
+    $ownedLease = if (-not $Lease) { Enter-TrackedPlaylistStorage }
+    if ($ownedLease) { $Lease = $ownedLease }
+    try {
+        $configuration = Read-TrackedPlaylistConfiguration $ConfigPath
+        $now = (Get-Date).ToUniversalTime().ToString('o')
+        $configuration.last_checked_at = $now
+        if ($Successful) { $configuration.last_success_at = $now }
+        Save-TrackedPlaylistConfiguration $configuration $ConfigPath $Lease
+    } finally { if ($ownedLease) { $ownedLease.Dispose() } }
 }
