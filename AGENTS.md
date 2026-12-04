@@ -6,6 +6,12 @@
 - Keep tracker persistence separate from downloading. The Monitor may orchestrate tracker workers, and the Task Scheduler manager may launch the Monitor, but neither should reimplement authentication, format selection, metadata, or download logic.
 - GUI and headless tracker execution must use the same Downloader pipeline. Headless execution must not load or create WinForms UI, message boxes, or interactive pickers.
 
+## Development verification
+
+- When GUI acceptance is in scope, independently use an authorized isolated environment, operate the actual GUI, and preserve evidence. Keep native GUI acceptance, automated regression, and unverified cases distinct; ask the user only for steps that cannot be completed safely with available tools and authority.
+- Match verification to the scope and risk. Reuse existing evidence only when the reviewed bytes and relevant conditions are unchanged; prefer focused regression and targeted re-review for small changes.
+- Bound intermittent or hard-to-reproduce investigations with a defined scope and stopping conditions. Use retries for specific hypotheses, and leave an issue unresolved when evidence shows only non-reproduction. Autonomous acceptance does not expand authority for Git, system settings, dependencies, real user data, or publication.
+
 ## Authentication and download contract
 
 - Authentication is fail-closed. When the selected Cookie file, browser authentication, or Cookie Bridge export or validation fails, stop the affected job; do not retry anonymously, reuse stale credentials, or silently switch authentication modes.

@@ -12,6 +12,7 @@ Windows PowerShell WinForms 工具，可下載單支 YouTube 影片或播放清�
 - Chrome（只有 Chrome Cookie Bridge 模式需要）
 - Git（首次安裝 bgutil PO Token provider 時需要）
 - .NET Framework 4.x 的 64-bit C# compiler（建置 Cookie Bridge 時需要）
+- Music Renamer Source checkout 與其專屬 `.venv`（只有使用資料夾交接時需要）
 
 程式會在需要時下載官方 `yt-dlp.exe`、FFmpeg、Deno 及 bgutil provider/plugin 到 `tools/`。這些 runtime dependency 與編譯輸出不納入 source repository。
 
@@ -37,6 +38,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\YoutubeAudioDownloader
 
 Renamer 只會選取資料夾；請自行預覽、確認後批次改名。其 GUI Python runtime 由獨立 Renamer checkout 管理。Picker／本次開啟的 Renamer 存活期間，本 GUI 不開始新下載或 Tracker batch；關閉 Downloader 不會終止 Renamer。詳見 [folder handoff 說明](integrations/music-renamer/README.md)。
 
+目前交接只支援既有 **Source checkout**：Downloader 直接執行該 checkout 的 `.venv\Scripts\python.exe` 與固定 `music_renamer_gui` module。Music Renamer 私人 Portable ZIP／EXE 是獨立成品；Downloader 尚未實作 Renamer EXE 探測、啟動或打包交接，請勿把現有 Source checkout 流程解讀為 EXE 支援。
+
 此精簡版已移除下載後自動命名、舊第三分頁、Core adapter 與 managed Core runtime 接線。舊 `data/music-renamer.json` 不再讀取，無論 enabled 值或檔案是否損壞，都不會啟動自動改名；檔案與舊 runtime 留在原處並維持 ignored，不自動清理。舊 `-EnableMusicRenamer`／`-MusicRenamerConfigPath` 參數會在工作開始前明確拒絕（exit 2）。
 
 下載仍保留 Metadata／封面、來源 ID 檔名、Tracker 與 yt-dlp archive。Headless 保留 `rename_requested=false`、空 `rename_results` 等相容欄位，不需要 Music Renamer Core runtime。
@@ -61,6 +64,17 @@ GUI 的「下載」Tab 支援：
 - 只有「重新編碼」模式才依 GUI 指定格式與 bitrate 轉碼。
 
 來源允許時，輸出會嵌入標題、演出者／頻道、專輯、YouTube ID、來源 URL、實際 format ID／codec／ABR／client、播放清單資訊及縮圖。Metadata 與封面處理不會重新編碼保留模式的音訊串流。
+
+## yt-dlp Stable Updater
+
+GUI 的「更新 yt-dlp」只處理官方 GitHub **stable release**，不是背景自動更新，也不會更新 FFmpeg、Deno、bgutil provider 或其他依賴。Updater 會：
+
+- 執行既有 `yt-dlp.exe --ignore-config --version`，與官方 latest stable 版本比較；已是相同或較新版本時不下載資產。
+- 下載該 release 的 `SHA2-256SUMS` 與 `yt-dlp.exe`，核對唯一的 SHA-256 項目及候選 executable 回報的版本。
+- 在目標磁碟 staging，替換既有檔案後再次驗證版本；驗證失敗時嘗試復原舊檔。
+- 替換或復原失敗時回報錯誤，並在有保留備份時提供路徑。若安裝後驗證成功但舊備份清理失敗，另記錄警告與備份路徑。
+
+這項能力需要連線至 yt-dlp 官方 GitHub release。Nightly 比較工具仍只是開發診斷用途，不是 Updater 的發布通道。
 
 ## Chrome Cookie Bridge
 
@@ -187,6 +201,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PlaylistMonitorTask.ps
 - `downloads/`：下載的音訊
 - `logs/`：診斷與 Monitor logs
 - `tools/*.exe`、provider runtime、plugin ZIP：下載或建置產物
+
+## 開發路線與發布策略
+
+專案維持公開原始碼，並遵守 MIT License 與所用第三方元件各自的授權義務。目前 Binary 策略是私人使用；公開 EXE／ZIP 發布是長期可選工作，不是目前開發或同步閘門。
+
+後續順序：
+
+1. Tracker／Archive 備份還原與換機移轉。
+2. yt-dlp 更新及依賴管理。
+3. WinForms GUI 使用體驗與外觀優化。
+4. Downloader 私人 Portable 打包與 Renamer EXE 交接。
+5. 換機及升級驗收。
+6. 作品集整理與後續實用功能。
 
 ## 第三方元件
 
