@@ -286,7 +286,7 @@ try {
 $headless=Join-Path $EvidenceRoot 'headless'
 $integration=Join-Path $headless 'integrations/music-renamer'
 New-Item -ItemType Directory -Path $integration -Force | Out-Null
-foreach ($name in @('YoutubeAudioDownloader.ps1','PlaylistTracker.ps1')) {Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $headless}
+foreach ($name in @('YoutubeAudioDownloader.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1')) {Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $headless}
 Write-Utf8 (Join-Path $integration 'MusicRenamerLauncher.ps1') "throw 'headless must not load launcher'"
 $headlessResult=Join-Path $EvidenceRoot 'headless.json'
 & powershell.exe -NoProfile -File (Join-Path $headless 'YoutubeAudioDownloader.ps1') -HeadlessTrackedConfig (Join-Path $headless 'missing.json') -HeadlessResultPath $headlessResult | Out-Null

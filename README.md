@@ -65,16 +65,15 @@ GUI 的「下載」Tab 支援：
 
 來源允許時，輸出會嵌入標題、演出者／頻道、專輯、YouTube ID、來源 URL、實際 format ID／codec／ABR／client、播放清單資訊及縮圖。Metadata 與封面處理不會重新編碼保留模式的音訊串流。
 
-## yt-dlp Stable Updater
+## yt-dlp 版本管理
 
-GUI 的「更新 yt-dlp」只處理官方 GitHub **stable release**，不是背景自動更新，也不會更新 FFmpeg、Deno、bgutil provider 或其他依賴。Updater 會：
+首次需要 yt-dlp 時，會驗證並安裝官方 GitHub Release。尚無偏好時預設 Nightly，既有執行檔會繼續使用。下載分頁的「版本與依賴」可查看已安裝版本與頻道、儲存 Stable／Nightly 更新偏好、手動檢查更新，以及確認後安裝、更新、切換或回退。舊安裝的來源頻道無法確認時會顯示未知。
 
-- 執行既有 `yt-dlp.exe --ignore-config --version`，與官方 latest stable 版本比較；已是相同或較新版本時不下載資產。
-- 下載該 release 的 `SHA2-256SUMS` 與 `yt-dlp.exe`，核對唯一的 SHA-256 項目及候選 executable 回報的版本。
-- 在目標磁碟 staging，替換既有檔案後再次驗證版本；驗證失敗時嘗試復原舊檔。
-- 替換或復原失敗時回報錯誤，並在有保留備份時提供路徑。若安裝後驗證成功但舊備份清理失敗，另記錄警告與備份路徑。
+「儲存偏好」決定後續自動檢查的頻道。改選頻道後也可直接按「檢查更新」，再確認所顯示的版本。啟動自動檢查預設開啟，每 24 小時至多嘗試一次，結果顯示於執行紀錄。
 
-這項能力需要連線至 yt-dlp 官方 GitHub release。Nightly 比較工具仍只是開發診斷用途，不是 Updater 的發布通道。
+安裝及更新會核對同一 Release 的 SHA-256 與執行檔版本，發布後再驗證一次。執行中的下載或探測會阻擋替換。「回退上一版」會驗證備份並保留已儲存的頻道偏好。遇到中斷標記或回復不完整時，請先保留提示指向的檔案供檢查。
+
+「讀取本機依賴」可查看 FFmpeg、FFprobe、Deno、EJS、PO Token Provider 與 plugin 的探測結果。檔案、版號與本機服務回應各自只證明所顯示的狀態。隔離環境已用官方 Release 驗證首次安裝、更新、頻道切換與回退。資產、雜湊與操作限制見 [yt-dlp 版本管理契約](docs/yt-dlp-version-management.md)。
 
 ## Chrome Cookie Bridge
 
@@ -201,7 +200,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PlaylistMonitorTask.ps
 
 ## 開發診斷工具
 
-[`tools/diagnostics/Compare-YtDlpVersions.ps1`](tools/diagnostics/Compare-YtDlpVersions.ps1) 用於比較 yt-dlp stable 與 nightly 在相同 URL、Cookie 與 mweb 條件下可見的音訊格式。這是開發診斷工具，不是一般下載流程所需；`-Url` 與 `-CookiePath` 都必須由使用者明確提供，不會預設讀取 `data/auth/` 的真實 Cookie。
+[`tools/diagnostics/Compare-YtDlpVersions.ps1`](tools/diagnostics/Compare-YtDlpVersions.ps1) 比較已安裝的 yt-dlp 與另外放置的 Nightly 參考版本，在相同 URL、Cookie 與 mweb 條件下可見的音訊格式。`-Url` 與 `-CookiePath` 須明確提供。
 
 ## 本機資料目錄
 
@@ -220,8 +219,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PlaylistMonitorTask.ps
 後續順序：
 
 1. Tracker／Archive 備份還原與換機移轉（Phase 3B 已完成）。
-2. yt-dlp 更新及依賴管理（下一步，Phase 4）。
-3. WinForms GUI 使用體驗與外觀優化。
+2. yt-dlp 版本管理與依賴狀態（Phase 4 已完成）。
+3. Downloader GUI 使用體驗與外觀優化（下一步，Phase 5）。
 4. Downloader 私人 Portable 打包與 Renamer EXE 交接。
 5. 換機及升級驗收。
 6. 作品集整理與後續實用功能。

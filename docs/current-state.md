@@ -2,8 +2,8 @@
 
 ## Current Work
 
-- **已確認事實**：Phase 3B 已實作播放清單追蹤分頁的 ZIP 備份與還原。入口在 `YoutubeAudioDownloader.ps1`，預覽及確認介面在 `PlaylistTrackerBackupGui.ps1`，格式與寫入規則由 `PlaylistTrackerBackup.ps1` 管理。
-- **已確認事實**：Phase 3B 收尾只補 README 操作說明及本快照。Phase 4 為下一階段，尚未開始。證據為功能 diff、`README.md` 及本輪範圍。
+- **已確認事實**：Phase 4 支援官方 Stable 與 Nightly，含首次安裝、更新、頻道切換及上一版回退。WinForms「版本與依賴」管理頻道偏好、手動檢查、啟動通知及依賴狀態。證據為 `YtDlpVersionManager.ps1`、`YtDlpVersionTasks.ps1`、`YtDlpVersionGui.ps1` 與 [版本管理契約](yt-dlp-version-management.md)。
+- **已確認事實**：Phase 3B 的 Tracker ZIP 備份、唯讀預覽與還原仍在播放清單追蹤分頁。格式與回復規則見 [備份契約](tracker-backup.md)。
 
 ## Recent Decisions
 
@@ -11,22 +11,21 @@
 - **已確認事實**：匯入前驗證 ZIP 並顯示唯讀預覽，確認時重驗預覽指紋。使用者逐項指定既存絕對下載路徑及認證方式。新 Tracker 預設停用，Windows 排程不會自動重建。Archive 記錄不代表媒體仍存在。證據為 `PlaylistTrackerBackupGui.ps1` 與 `Import-TrackerBackup`。
 - **已確認事實**：備份還原與正式 Tracker 寫入共用狀態目錄鎖，涵蓋 GUI、Monitor worker、直接 Headless 及 yt-dlp Archive 寫入生命週期。匯入拒絕整批衝突，先發布 Archive，再發布停用的 Tracker。回復不完整會回報殘留路徑。多檔還原沒有跨檔原子性或 crash safety 保證。證據為 `PlaylistTracker.ps1`、`YoutubeAudioDownloader.ps1` 與 [寫入及回復契約](tracker-backup.md#互斥與失敗契約)。
 - **已確認事實**：下載後自動改名已移除。Music Renamer 資料夾交接使用受信任 Source checkout 的專屬 `.venv`，Renamer EXE 啟動仍未實作。證據為 `bc3cfbf`、`178c7fc` 與 [交接說明](../integrations/music-renamer/README.md)。
-- **已確認事實**：既有 Stable Updater 比對版本與 SHA-256，驗證安裝後版本，並有失敗復原路徑。範圍限定 yt-dlp stable。證據為 `d6b8c55`、`Install-YtDlpUpdate` 與 `tests/Updater.Tests.ps1`。
+- **已確認事實**：已安裝頻道與儲存的偏好獨立。來源無法確認的舊版顯示未知，缺少執行檔且未設定偏好時預設 Nightly。GUI 啟動檢查最多每 24 小時嘗試一次。背景工作只查詢，手動確認綁定 Release tag 與本機版本或備份身分。證據為版本管理模組與 `tests/Updater.Tests.ps1`。
+- **已確認事實**：版本發行取同一 tag 的官方 SHA-256 清單與執行檔，替換後重驗並保留上一版。執行使用共享檔案鎖，版本替換使用獨占鎖，與 Tracker 鎖同時需要時先取 Tracker 鎖。未處理的中斷標記要求人工檢查。證據為 [版本管理契約](yt-dlp-version-management.md#執行互斥)。
 - **已確認事實**：Downloader 維持公開原始碼、私人使用 Binary。公開 EXE／ZIP 屬長期可選項目，適用的專案與第三方授權義務維持。證據為 [README](../README.md) 與 [LICENSE](../LICENSE)。
 
 ## Repository Health
 
-- **歷史紀錄**：Phase 3B 隔離定向回歸通過 Tracker Backup 46 項、Lean Stage 1 39 項及 Accounting contract。重用證據包含 ZIP 邊界、回復故障注入、Monitor 啟動的 worker 及直接 Headless 的 Archive 寫入互斥。Accounting contract 仍記錄既有 Failed 移除行為。證據為 `tests/TrackerBackup.Tests.ps1`、`tests/music-renamer/LeanStage1.Tests.ps1`、`tests/lifecycle/Accounting.Tests.ps1` 及 repository 外的驗收紀錄。
-- **歷史紀錄**：原生 WinForms 用合成資料完成匯出、取消預覽、損毀 ZIP 拒絕、持鎖拒絕與釋鎖重試、清單刷新及停用狀態核對。還原後兩份 Archive 與來源 SHA-256 一致。截圖、ZIP 和磁碟核對紀錄保存在 repository 外。
-- **本輪已確認**：核對驗收紀錄、功能 diff、PowerShell 語法與提交範圍。既有驗收後的 PowerShell JSON 整數相容修正已包含在 46 項回歸中。本輪保持功能與測試內容並沿用既有執行結果。
-- **驗收範圍**：使用合成 Tracker 和 Archive。正式 Cookie、媒體、排程與移轉後實際登入不在 Phase 3B 驗收內。舊版及外部程序須遵守狀態目錄的操作限制。詳見 [備份契約](tracker-backup.md)。
+- **歷史紀錄**：Phase 4B 隔離定向回歸通過 Updater 59 項、Tracker Backup 49 項、Lean Stage 1 41 項、Accounting contract 與 Cookie Bridge self-test。既有原生 GUI 驗收用合成執行檔與 Release 回應涵蓋確認、取消、回退、忙碌、故障與偏好重啟。收尾沿用既有紀錄，並比對隔離副本與目前產品檔案。Accounting contract 仍記錄既有 Failed 移除行為。
+- **已確認事實**：Phase 4C 透過產品的版本管理入口取得官方 Stable `2026.10.26`、`2026.11.23` 和 Nightly `2026.12.04.232701`。首次安裝、Stable 同頻道更新、雙向切換及手動回退已核對執行檔版號、SHA-256 和持久化狀態。原生 WinForms 抽驗確認啟動通知、Nightly 偏好與已安裝 Stable 分開顯示，以及回退目標。精確資產來源與結果見 [官方 Release 驗收](yt-dlp-version-management.md#官方-release-驗收)。
+- **未知／待確認**：實際媒體下載、EJS 求解、plugin 載入及 provider 身分。依賴視窗的檔案、版本及 HTTP 回應是各自獨立的探測結果。實際 Renamer EXE 交接仍待後續開發。
 
 ## Git / Release State
 
-- **歷史紀錄**：Phase 3B 收尾前，本地與實際 GitHub `main` 同在 `69e25aa06b00b82bca0ad8ac1c679333afeb`。八份既有功能、測試及契約變更尚未提交，staging 為空。證據為收尾前的 `git status`、`git rev-parse` 與 `git ls-remote`。
-- **已確認事實**：Phase 3B 以單一 `feat(tracker): add playlist backup and restore` Commit 交付，包含 README 與本快照。以 `git log -1`、`git status --short --branch` 與實際遠端 ref 查詢目前同步狀態。
-- **已確認事實**：目標為公開的 `JeffChen2004/youtube-audio-downloader-windows`，預設分支為 `main`。既有本地 tag 為 `music-renamer-integration-2026-10-08`。本次交付的範圍為 `main` 的原始碼、測試及文件。證據為 GitHub repository metadata 與 `git tag`。
+- **已確認事實**：Phase 4 收尾開始時，本地與實際 GitHub `main` 同在 `c337a1ef3f1d977b747b3d0b637c52d9be19ae21`，staging 為空。收尾範圍為 Phase 4 功能、測試與文件，包含本快照。以 `git log -1`、`git status --short --branch` 與 `git ls-remote` 讀取目前狀態。
+- **已確認事實**：Repository `JeffChen2004/youtube-audio-downloader-windows` 為公開，預設分支是 `main`。收尾前的本地與遠端 tag 為 `music-renamer-integration-2026-10-08`。證據為 GitHub repository metadata、`git tag` 與遠端 ref 查詢。
 
 ## Next Likely Step
 
-- **建議下一步**：Phase 4，yt-dlp 更新與依賴管理。以既有 Stable Updater 的版本驗證及復原契約為基準，先釐清 yt-dlp、FFmpeg、Deno 與 PO Token provider 的更新及管理範圍。
+- **建議下一步**：Phase 5，Downloader GUI 使用體驗與外觀優化。沿用現有下載、Tracker、版本管理的操作契約。

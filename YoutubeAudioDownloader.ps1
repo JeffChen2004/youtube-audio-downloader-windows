@@ -34,6 +34,7 @@ namespace YtAudioDownloader {
         public ConcurrentQueue<string> OutputLines { get; private set; }
         public ConcurrentQueue<string> ErrorLines { get; private set; }
         public Process Process { get; private set; }
+        public bool Started { get; private set; }
 
         public LoggedProcess() {
             Lines = new ConcurrentQueue<string>();
@@ -50,7 +51,7 @@ namespace YtAudioDownloader {
             Process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
                 if (e.Data != null) { Lines.Enqueue(e.Data); ErrorLines.Enqueue(e.Data); }
             };
-            Process.Start();
+            Started = Process.Start();
             Process.BeginOutputReadLine();
             Process.BeginErrorReadLine();
         }
@@ -287,6 +288,7 @@ $AppRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ToolsRoot = Join-Path $AppRoot 'tools'
 $OutputRoot = Join-Path $AppRoot 'downloads'
 $YtDlp = Join-Path $ToolsRoot 'yt-dlp.exe'
+. (Join-Path $AppRoot 'YtDlpVersionManager.ps1')
 $Ffmpeg = Join-Path $ToolsRoot 'ffmpeg.exe'
 $Deno = Join-Path $ToolsRoot 'deno.exe'
 $PoTokenRoot = Join-Path $ToolsRoot 'po-token-provider'
@@ -343,18 +345,33 @@ function ConvertTo-ProcessArgument([string]$Value) {
     return '"' + $escaped + '"'
 }
 
-function Invoke-CapturedProcess([string]$FileName, [string[]]$Arguments, [string]$WorkingDirectory = $AppRoot) {
+function Invoke-CapturedProcess([string]$FileName, [string[]]$Arguments, [string]$WorkingDirectory = $AppRoot, [string]$YtDlpUsePath) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $FileName; $psi.WorkingDirectory = $WorkingDirectory
     $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
     $psi.Arguments = (($Arguments | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' ')
-    $process = [YtAudioDownloader.LoggedProcess]::new(); $process.Start($psi)
-    while (-not $process.Process.HasExited) { Invoke-UiEvents; Start-Sleep -Milliseconds 80 }
-    $process.Process.WaitForExit()
-    $stdout = [System.Collections.Generic.List[string]]::new(); $stderr = [System.Collections.Generic.List[string]]::new(); $line = $null
-    while ($process.OutputLines.TryDequeue([ref]$line)) { $stdout.Add($line) }
-    $line = $null; while ($process.ErrorLines.TryDequeue([ref]$line)) { $stderr.Add($line) }
-    return [pscustomobject]@{ ExitCode = $process.Process.ExitCode; CommandLine = $psi.Arguments; Stdout = @($stdout); Stderr = @($stderr) }
+    $process = [YtAudioDownloader.LoggedProcess]::new()
+    $lease = if ($YtDlpUsePath) { Enter-YtDlpUse $YtDlpUsePath }
+    $finished = $false
+    try {
+        $process.Start($psi)
+        while (-not $process.Process.HasExited) { Invoke-UiEvents; Start-Sleep -Milliseconds 80 }
+        $process.Process.WaitForExit()
+        $finished = $true
+        $stdout = [System.Collections.Generic.List[string]]::new(); $stderr = [System.Collections.Generic.List[string]]::new(); $line = $null
+        while ($process.OutputLines.TryDequeue([ref]$line)) { $stdout.Add($line) }
+        $line = $null; while ($process.ErrorLines.TryDequeue([ref]$line)) { $stderr.Add($line) }
+        return [pscustomobject]@{ ExitCode = $process.Process.ExitCode; CommandLine = $psi.Arguments; Stdout = @($stdout); Stderr = @($stderr) }
+    } finally {
+        if ($lease) {
+            # Older Cookie Bridge builds may return after failing to stop their
+            # yt-dlp child. Keep the marker when its exit is not established.
+            $bridgeUncertain = $finished -and $FileName -ieq $CookieBridgeExe -and
+                $process.Process.ExitCode -notin @(0, 3, 4) -and
+                -not ($process.Process.ExitCode -eq 6 -and $stdout -contains 'yt-dlp process exit confirmed')
+            Exit-YtDlpUse $lease -Uncertain:($bridgeUncertain -or ($process.Started -and -not $finished))
+        }
+    }
 }
 
 function Protect-PoTokenLogLine([string]$Line) {
@@ -531,10 +548,7 @@ function Ensure-Tools {
     New-Item -ItemType Directory -Force -Path $ToolsRoot | Out-Null
     New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
 
-    if (-not (Test-Path $YtDlp)) {
-        Write-Log '正在下載 yt-dlp…'
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile $YtDlp
-    }
+    Initialize-YtDlpInstallation $YtDlp
     if (-not (Test-Path $Ffmpeg)) {
         Write-Log '正在下載 FFmpeg…'
         $zip = Join-Path $env:TEMP 'ffmpeg-release-essentials.zip'
@@ -638,7 +652,7 @@ function Test-CookieBridgeAuthentication([string]$Url, [bool]$RequirePremium) {
     $arguments.Add('validate'); $arguments.Add('--url'); $arguments.Add($Url)
     $arguments.Add('--yt-dlp'); $arguments.Add($YtDlp)
     if ($RequirePremium) { $arguments.Add('--require-premium') }
-    $result = Invoke-CapturedProcess $CookieBridgeExe $arguments.ToArray()
+    $result = Invoke-CapturedProcess $CookieBridgeExe $arguments.ToArray() -YtDlpUsePath $YtDlp
     $lines = @($result.Stdout + $result.Stderr)
     return [pscustomobject]@{
         Success = ($result.ExitCode -eq 0)
@@ -749,6 +763,7 @@ function Add-ProbeAccessArguments([System.Collections.Generic.List[string]]$Argu
 function Probe-AudioFormats([string]$Url, [string]$Client, $Cookies, [string]$DenoPath) {
     Ensure-Tools
     $args = [System.Collections.Generic.List[string]]::new()
+    $args.Add('--no-update')
     $args.Add('--no-warnings')
     $args.Add('--no-playlist')
     $args.Add('--skip-download')
@@ -757,28 +772,12 @@ function Probe-AudioFormats([string]$Url, [string]$Client, $Cookies, [string]$De
     if ($Client -ne 'Auto') {
         $args.Add('--extractor-args'); $args.Add("youtube:player_client=$Client")
     }
-    $args.Add($Url)
+    $args.Add('--'); $args.Add($Url)
 
-    $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $YtDlp
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    $psi.Arguments = (($args | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' ')
-    $loggedProcess = [YtAudioDownloader.LoggedProcess]::new()
-    $loggedProcess.Start($psi)
-    while (-not $loggedProcess.Process.HasExited) {
-        Invoke-UiEvents
-        Start-Sleep -Milliseconds 80
-    }
-    $loggedProcess.Process.WaitForExit()
-
-    $outputLines = [System.Collections.Generic.List[string]]::new(); $line = $null
-    while ($loggedProcess.OutputLines.TryDequeue([ref]$line)) { $outputLines.Add($line) }
-    $errorLines = [System.Collections.Generic.List[string]]::new(); $line = $null
-    while ($loggedProcess.ErrorLines.TryDequeue([ref]$line)) { $errorLines.Add($line) }
-    if ($loggedProcess.Process.ExitCode -ne 0) {
+    $run = Invoke-CapturedProcess $YtDlp $args.ToArray() -YtDlpUsePath $YtDlp
+    $outputLines = $run.Stdout
+    $errorLines = $run.Stderr
+    if ($run.ExitCode -ne 0) {
         $detail = if ($errorLines.Count) { $errorLines -join ' ' } else { 'yt-dlp 未回傳可用格式資訊。' }
         throw $detail
     }
@@ -853,13 +852,17 @@ function Compare-ClientAudioFormats([string]$Url, $Cookies, [string]$DenoPath) {
 }
 
 function Get-AudioFormatProbe([string]$Url) {
-    $credentials = Get-ProbeCredentialContext
-    $cacheKey = "$Url`n$($credentials.Mode)`n$($credentials.CookiePath)`n$($credentials.Browser)`n$Deno"
-    if ($Script:FormatProbeCache -and $Script:FormatProbeCache.CacheKey -eq $cacheKey) { return $Script:FormatProbeCache }
-    $probe = Compare-ClientAudioFormats $Url $credentials $Deno
-    $probe | Add-Member -NotePropertyName CacheKey -NotePropertyValue $cacheKey
-    $Script:FormatProbeCache = $probe
-    return $probe
+    Ensure-Tools
+    $lease = Enter-YtDlpUse $YtDlp
+    try {
+        $credentials = Get-ProbeCredentialContext
+        $cacheKey = "$Url`n$($credentials.Mode)`n$($credentials.CookiePath)`n$($credentials.Browser)`n$Deno"
+        if ($Script:FormatProbeCache -and $Script:FormatProbeCache.CacheKey -eq $cacheKey) { return $Script:FormatProbeCache }
+        $probe = Compare-ClientAudioFormats $Url $credentials $Deno
+        $probe | Add-Member -NotePropertyName CacheKey -NotePropertyValue $cacheKey
+        $Script:FormatProbeCache = $probe
+        return $probe
+    } finally { Exit-YtDlpUse $lease }
 }
 
 function Get-DetectedPlayerClients($Lines) {
@@ -957,129 +960,6 @@ function Get-PremiumClientDiffResult($Diagnostic) {
     }
 }
 
-function Get-YtDlpVersion([string]$Path) {
-    $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = $Path
-    $info.Arguments = '--ignore-config --version'
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $process = [Diagnostics.Process]::Start($info)
-    try {
-        $version = $process.StandardOutput.ReadToEnd().Trim()
-        $process.WaitForExit()
-        if ($process.ExitCode -ne 0 -or $version -notmatch '^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$') {
-            throw '無法驗證 yt-dlp executable 版本。'
-        }
-    } finally { $process.Dispose() }
-    return $version
-}
-
-function Replace-YtDlpExecutable([string]$Candidate, [string]$Path, [string]$Backup) {
-    [IO.File]::Replace($Candidate, $Path, $Backup)
-}
-
-function Install-YtDlpUpdate([string]$Path) {
-    $hadExecutable = Test-Path -LiteralPath $Path -PathType Leaf
-    $before = $null
-    if ($hadExecutable) {
-        try { $before = Get-YtDlpVersion $Path } catch { $before = $null }
-    }
-    try {
-        $release = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest' -ErrorAction Stop
-    } catch {
-        throw "下載失敗（官方 release 資訊）：$($_.Exception.Message)"
-    }
-    $target = [string]$release.tag_name
-    if ($target -notmatch '^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$') {
-        throw '驗證失敗：官方 release 版本無效。'
-    }
-    if ($before -and [version]$before -ge [version]$target) {
-        return "[Update] 不需更新：目前 $before，官方 stable $target。"
-    }
-
-    # Stage on the destination volume so promotion and rollback can use File.Replace.
-    $directory = Split-Path -Parent $Path
-    $null = New-Item -ItemType Directory -Force -Path $directory -ErrorAction Stop
-    $tempFile = Join-Path $directory ('yt-dlp-' + [guid]::NewGuid() + '.exe')
-    $backup = "$tempFile.bak"
-    $releaseUrl = "https://github.com/yt-dlp/yt-dlp/releases/download/$target"
-    try {
-        try {
-            $checksums = (Invoke-WebRequest -UseBasicParsing -Uri "$releaseUrl/SHA2-256SUMS" -ErrorAction Stop).Content
-            Invoke-WebRequest -UseBasicParsing -Uri "$releaseUrl/yt-dlp.exe" -OutFile $tempFile -ErrorAction Stop
-        } catch {
-            throw "下載失敗：$($_.Exception.Message)"
-        }
-        try {
-            if ($checksums -is [byte[]]) { $checksums = [Text.Encoding]::UTF8.GetString($checksums) }
-            $entries = [regex]::Matches($checksums, '(?m)^([a-fA-F0-9]{64})[ \t]+\*?yt-dlp\.exe\r?$')
-            if ($entries.Count -ne 1 -or (Get-FileHash -LiteralPath $tempFile -Algorithm SHA256 -ErrorAction Stop).Hash -ne $entries[0].Groups[1].Value) {
-                throw 'SHA-256 與官方 release 不符。'
-            }
-            if ((Get-YtDlpVersion $tempFile) -ne $target) { throw '候選 executable 版本不符。' }
-        } catch {
-            throw "驗證失敗：$($_.Exception.Message)"
-        }
-
-        if ($hadExecutable) {
-            try {
-                Replace-YtDlpExecutable $tempFile $Path $backup
-            } catch {
-                $replacementError = $_.Exception.Message
-                if (Test-Path -LiteralPath $backup -PathType Leaf) {
-                    if (Test-Path -LiteralPath $Path) {
-                        throw "替換失敗，現有目標未覆寫，舊檔備份保留於：$backup。$replacementError"
-                    }
-                    try { [IO.File]::Move($backup, $Path) }
-                    catch {
-                        throw "替換失敗，復原也失敗，舊檔備份保留於：$backup。$replacementError。$($_.Exception.Message)"
-                    }
-                    throw "替換失敗，已復原：$replacementError"
-                }
-                throw "替換失敗：$replacementError"
-            }
-        } else { [IO.File]::Move($tempFile, $Path) }
-        try {
-            $after = Get-YtDlpVersion $Path
-            if ($after -ne $target) { throw '安裝後 executable 版本不符。' }
-        } catch {
-            $verificationError = $_.Exception.Message
-            try {
-                if ($hadExecutable) { [IO.File]::Replace($backup, $Path, [NullString]::Value) }
-                else { [IO.File]::Delete($Path) }
-            } catch {
-                throw "安裝後驗證失敗，復原也失敗：$verificationError。備份位置（如有）：$backup。$($_.Exception.Message)"
-            }
-            throw "安裝後驗證失敗，已復原：$verificationError"
-        }
-        $cleanupWarning = $null
-        if ($hadExecutable) {
-            try { Remove-Item -LiteralPath $backup -Force -ErrorAction Stop }
-            catch { $cleanupWarning = "[Update] 警告：舊檔備份未刪除：$backup。$($_.Exception.Message)" }
-        }
-        if (-not $before) { $before = if ($hadExecutable) { 'Unknown' } else { '未安裝' } }
-        "[Update] yt-dlp 更新成功：$before -> $after"
-        if ($cleanupWarning) { $cleanupWarning }
-    } finally {
-        if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue }
-    }
-}
-
-function Update-YtDlp {
-    if ($Script:ActiveProcess -and -not $Script:ActiveProcess.HasExited) {
-        [System.Windows.Forms.MessageBox]::Show('下載進行中，無法更新 yt-dlp。', '請稍候', 'OK', 'Information') | Out-Null
-        return
-    }
-    $updateButton.Enabled = $false
-    try {
-        Install-YtDlpUpdate $YtDlp | ForEach-Object { Write-Log $_ }
-    } catch {
-        Write-Log "[Update] 錯誤：$($_.Exception.Message)"
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'yt-dlp 更新失敗', 'OK', 'Error') | Out-Null
-    } finally { $updateButton.Enabled = $true }
-}
-
 function Check-Formats {
     $url = $urlBox.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($url)) {
@@ -1103,6 +983,7 @@ function Get-TrackedPlaylistSnapshot {
         [string]$InitializeArchivePath = ''
     )
     $arguments = [System.Collections.Generic.List[string]]::new()
+    $arguments.Add('--no-update')
     $arguments.Add('--flat-playlist')
     $arguments.Add('--skip-download')
     $arguments.Add('--dump-single-json')
@@ -1118,10 +999,10 @@ function Get-TrackedPlaylistSnapshot {
         $arguments.Add('--force-write-archive')
         $arguments.Add('--download-archive'); $arguments.Add($temporaryArchive)
     }
-    $arguments.Add($Url)
+    $arguments.Add('--'); $arguments.Add($Url)
 
     try {
-        $result = Invoke-CapturedProcess $YtDlp $arguments.ToArray()
+        $result = Invoke-CapturedProcess $YtDlp $arguments.ToArray() -YtDlpUsePath $YtDlp
         if ($result.ExitCode -ne 0) {
             $detail = @($result.Stderr + $result.Stdout | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 1)
             $message = if ($detail.Count) { [string]$detail[0] } else { "yt-dlp exit code $($result.ExitCode)" }
@@ -1789,6 +1670,7 @@ function Complete-DownloadSession($Context) {
         }
     } finally {
         Close-DownloadJob
+        if ($Context.YtDlpLease) { Exit-YtDlpUse $Context.YtDlpLease }
         if ($Context.ProviderSession) { Stop-PoTokenProvider }
         Write-DownloadSummary $Context.Statistics $Script:DownloadCancelled $processFailed $Context.PlaylistRequested
         $jobProjection = Get-DownloadJobProjection $Context.Statistics $Script:DownloadCancelled $processFailed
@@ -1883,6 +1765,7 @@ function Start-Download {
     }
 
     $providerSession = $null
+    $ytDlpLease = $null
     $downloadStatistics = New-DownloadStatistics
     $downloadStatistics.IsTracker = [bool]$TrackerConfiguration
     $Script:DownloadCancelled = $false
@@ -1890,6 +1773,7 @@ function Start-Download {
         $startButton.Enabled = $false
         $cancelButton.Enabled = $true
         Ensure-Tools
+        $ytDlpLease = Enter-YtDlpUse $YtDlp
 
         $format = if ($TrackerConfiguration -and $TrackerConfiguration.audio_format) { [string]$TrackerConfiguration.audio_format } else { $formatBox.SelectedItem.ToString().ToLowerInvariant() }
         $qualityMode = if ($TrackerConfiguration -and $TrackerConfiguration.quality_mode) { [string]$TrackerConfiguration.quality_mode } else { $qualityModeBox.SelectedItem.ToString() }
@@ -1901,6 +1785,7 @@ function Start-Download {
         New-Item -ItemType Directory -Force -Path $destination | Out-Null
 
         $args = [System.Collections.Generic.List[string]]::new()
+        $args.Add('--no-update')
         $args.Add('--newline')
         $args.Add('--no-mtime')
         $args.Add('--ignore-errors')
@@ -1976,7 +1861,7 @@ function Start-Download {
             $args.Add('--download-archive'); $args.Add($TrackerArchivePath)
         }
         if ($playlistRequested) { $args.Add('--yes-playlist') } else { $args.Add('--no-playlist') }
-        $args.Add($url)
+        $args.Add('--'); $args.Add($url)
 
         Write-Log "開始下載：格式 $format，模式 $qualityMode，輸出至 $destination"
         if ($authentication.Mode -eq 'CookieFile') {
@@ -2022,6 +1907,7 @@ function Start-Download {
                 $Script:ActiveProcess.Handle
             )
         } catch {
+            if ($loggedProcess.Started) { $Script:ActiveProcess = $loggedProcess.Process }
             if ($Script:ActiveProcess) { [YtAudioDownloader.DownloadProcessController]::TerminateTree($Script:ActiveProcess.Id) }
             if ($Script:DownloadJobHandle -ne [IntPtr]::Zero) {
                 [YtAudioDownloader.DownloadProcessController]::CloseJob($Script:DownloadJobHandle)
@@ -2042,6 +1928,7 @@ function Start-Download {
             TrackerConfigPath = $TrackerConfigPath
             TrackerArchivePath = $TrackerArchivePath
             TrackerLease = $TrackerLease
+            YtDlpLease = $ytDlpLease
             NextHealthCheck = (Get-Date).AddSeconds(5)
             RetryAt = $null
             HealthRequest = $null
@@ -2065,7 +1952,8 @@ function Start-Download {
             [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '下載失敗', 'OK', 'Error') | Out-Null
         }
         Close-DownloadJob
-        if ($TrackerLease -and $Script:ActiveProcess) { $Script:ActiveProcess.WaitForExit() }
+        if (($TrackerLease -or $ytDlpLease) -and $Script:ActiveProcess) { $Script:ActiveProcess.WaitForExit() }
+        if ($ytDlpLease) { Exit-YtDlpUse $ytDlpLease; $ytDlpLease = $null }
         if ($providerSession) { Stop-PoTokenProvider }
         $Script:ActiveProcess = $null
         $Script:SuspendedDownloadPids = @()
@@ -2090,6 +1978,10 @@ function Start-Download {
             try { Update-TrackedPlaylistTimestamps $TrackerConfigPath $false $TrackerLease } catch { Write-Log "[Tracker] 無法更新檢查時間：$($_.Exception.Message)" }
             finally { if ($TrackerLease) { $TrackerLease.Dispose() } }
             Start-NextTrackedPlaylistCheck
+        }
+    } finally {
+        if ($ytDlpLease -and $Script:DownloadContext.YtDlpLease -ne $ytDlpLease) {
+            Exit-YtDlpUse $ytDlpLease -Uncertain:($loggedProcess.Started -and -not $loggedProcess.Process.HasExited)
         }
     }
 }
@@ -2198,9 +2090,10 @@ $form.Add_FormClosed({
         Stop-DownloadProcessTree
     }
     Close-DownloadJob
-    if ($Script:DownloadContext.TrackerLease) {
+    if ($Script:DownloadContext.TrackerLease -or $Script:DownloadContext.YtDlpLease) {
         if ($Script:ActiveProcess) { $Script:ActiveProcess.WaitForExit() }
-        $Script:DownloadContext.TrackerLease.Dispose()
+        if ($Script:DownloadContext.YtDlpLease) { Exit-YtDlpUse $Script:DownloadContext.YtDlpLease }
+        if ($Script:DownloadContext.TrackerLease) { $Script:DownloadContext.TrackerLease.Dispose() }
     }
     if ($Script:PoTokenProviderProcess -and -not $Script:PoTokenProviderProcess.Process.HasExited) {
         $Script:PoTokenProviderProcess.Process.Kill()
@@ -2264,7 +2157,7 @@ $buttonLine = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$tr
 $startButton = [System.Windows.Forms.Button]@{ Text='開始下載'; AutoSize=$true; Padding=[System.Windows.Forms.Padding]::new(12,4,12,4); BackColor=[System.Drawing.Color]::FromArgb(0,120,215); ForeColor=[System.Drawing.Color]::White; FlatStyle='Flat'; UseVisualStyleBackColor=$false }
 $cancelButton = [System.Windows.Forms.Button]@{ Text='停止'; AutoSize=$true; Enabled=$false }
 $openButton = [System.Windows.Forms.Button]@{ Text='開啟下載資料夾'; AutoSize=$true }
-$updateButton = [System.Windows.Forms.Button]@{ Text='更新 yt-dlp'; AutoSize=$true }
+$updateButton = [System.Windows.Forms.Button]@{ Text='版本與依賴'; AutoSize=$true }
 $buttonLine.Controls.AddRange(@($startButton,$cancelButton,$openButton,$updateButton)); $panel.Controls.Add($buttonLine,1,9)
 
 # The tracker tab is a local-state management surface. Refreshing it reads
@@ -2545,7 +2438,10 @@ $startButton.Add_Click({ $Script:GuiLogChannel='Download'; Start-Download })
 $cancelButton.Add_Click({ Show-DownloadControlDialog })
 $openButton.Add_Click({ New-Item -ItemType Directory -Force -Path $folderBox.Text | Out-Null; Start-Process explorer.exe $folderBox.Text })
 Initialize-MusicRenamerFolderHandoff
-$updateButton.Add_Click({ $Script:GuiLogChannel='Download'; Update-YtDlp })
+. (Join-Path $AppRoot 'YtDlpVersionTasks.ps1')
+. (Join-Path $AppRoot 'YtDlpVersionGui.ps1')
+Initialize-YtDlpVersionGui $form
+$updateButton.Add_Click({ Show-YtDlpVersionWindow })
 $trackAddButton.Add_Click({$playlistUrl=Show-TrackerUrlDialog;if($playlistUrl){$Script:GuiLogChannel='Tracker';Add-TrackedPlaylist $playlistUrl}})
 $trackEditButton.Add_Click({$path=Get-SelectedTrackerPath;if(-not $path){[System.Windows.Forms.MessageBox]::Show('請先選擇一個播放清單。','播放清單追蹤','OK','Information')|Out-Null;return};try{if(Show-TrackerEditDialog $path){$Script:GuiLogChannel='Tracker';Write-Log '[Tracker] 設定已更新。';Refresh-TrackedPlaylistGrid}}catch{[System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'編輯失敗','OK','Error')|Out-Null}})
 $trackToggleButton.Add_Click({

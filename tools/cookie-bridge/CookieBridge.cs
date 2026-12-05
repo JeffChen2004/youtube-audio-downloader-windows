@@ -230,13 +230,13 @@ namespace YouTubeCookieBridge
                 return 3;
             }
 
-            string ytDlp = GetOption(args, "--yt-dlp", Path.Combine(paths.Root, "tools", "yt-dlp.exe"));
+            string ytDlp = Path.GetFullPath(GetOption(args, "--yt-dlp", Path.Combine(paths.Root, "tools", "yt-dlp.exe")));
             if (!File.Exists(ytDlp))
                 throw new FileNotFoundException("yt-dlp executable was not found.", ytDlp);
 
             List<string> commandArgs = new List<string>
             {
-                "-J", "-v", "--skip-download", "--no-playlist", "--cookies", paths.CookieFile
+                "--no-update", "-J", "-v", "--skip-download", "--no-playlist", "--cookies", paths.CookieFile
             };
             string deno = Path.Combine(paths.Root, "tools", "deno.exe");
             if (File.Exists(deno))
@@ -244,6 +244,7 @@ namespace YouTubeCookieBridge
                 commandArgs.Add("--js-runtimes");
                 commandArgs.Add("deno:" + deno);
             }
+            commandArgs.Add("--");
             commandArgs.Add(url);
 
             ProcessStartInfo psi = new ProcessStartInfo
@@ -258,27 +259,46 @@ namespace YouTubeCookieBridge
             string stdout;
             string stderr;
             int exitCode;
-            using (Process process = Process.Start(psi))
+            // Match the Downloader's cross-process sharing and abandoned-use
+            // protocol, including when validate is invoked as a standalone CLI.
+            string manager = ytDlp + ".management";
+            Directory.CreateDirectory(manager);
+            using (var gate = File.Open(Path.Combine(manager, "gate.lock"), FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read))
+            using (var pin = File.Open(ytDlp, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                stdout = "";
-                stderr = "";
-                Thread stdoutReader = new Thread(() => { stdout = process.StandardOutput.ReadToEnd(); });
-                Thread stderrReader = new Thread(() => { stderr = process.StandardError.ReadToEnd(); });
-                stdoutReader.Start();
-                stderrReader.Start();
-                if (!process.WaitForExit(120000))
+                if (File.Exists(Path.Combine(manager, "mutation.pending")))
+                    throw new IOException("Interrupted yt-dlp replacement requires inspection: " + manager);
+                string marker = Path.Combine(manager, "use-" + Guid.NewGuid().ToString("N") + ".pending");
+                using (File.Open(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                bool exited = true;
+                try
                 {
-                    try { process.Kill(); } catch { }
-                    stdoutReader.Join(5000);
-                    stderrReader.Join(5000);
-                    Console.WriteLine("Authentication validation failed");
-                    Console.WriteLine("Premium validation failed");
-                    Console.Error.WriteLine("Premium validation failed: yt-dlp probe timed out");
-                    return 6;
+                    using (Process process = Process.Start(psi))
+                    {
+                        exited = false;
+                        stdout = "";
+                        stderr = "";
+                        Thread stdoutReader = new Thread(() => { stdout = process.StandardOutput.ReadToEnd(); }) { IsBackground = true };
+                        Thread stderrReader = new Thread(() => { stderr = process.StandardError.ReadToEnd(); }) { IsBackground = true };
+                        stdoutReader.Start();
+                        stderrReader.Start();
+                        if (!process.WaitForExit(120000))
+                        {
+                            try { process.Kill(); } catch { }
+                            exited = process.WaitForExit(5000);
+                            if (exited) Console.WriteLine("yt-dlp process exit confirmed");
+                            Console.WriteLine("Authentication validation failed");
+                            Console.WriteLine("Premium validation failed");
+                            Console.Error.WriteLine("Premium validation failed: yt-dlp probe timed out");
+                            return 6;
+                        }
+                        exited = true;
+                        stdoutReader.Join();
+                        stderrReader.Join();
+                        exitCode = process.ExitCode;
+                    }
                 }
-                stdoutReader.Join();
-                stderrReader.Join();
-                exitCode = process.ExitCode;
+                finally { if (exited) File.Delete(marker); }
             }
             string diagnostic = stdout + "\n" + stderr;
             bool account = diagnostic.IndexOf("Found YouTube account cookies", StringComparison.OrdinalIgnoreCase) >= 0;

@@ -9,6 +9,7 @@ foreach ($name in @('TEMP','TMP','APPDATA','LOCALAPPDATA')) {
     [Environment]::SetEnvironmentVariable($name, $dir, 'Process')
 }
 . (Join-Path $repo 'PlaylistTracker.ps1')
+. (Join-Path $repo 'YtDlpVersionManager.ps1')
 . (Join-Path $repo 'PlaylistTrackerBackup.ps1')
 $script:checks = 0
 function Assert($Condition, [string]$Message) {
@@ -183,7 +184,7 @@ Set-Item Function:Move-TrackerRestoreFile $originalMove
 
 $app = Use-Storage 'worker'
 $worker = Join-Path $app 'YoutubeAudioDownloader.ps1'
-foreach ($name in @('YoutubeAudioDownloader.ps1','PlaylistTracker.ps1')) { Copy-Item (Join-Path $repo $name) $app }
+foreach ($name in @('YoutubeAudioDownloader.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1')) { Copy-Item (Join-Path $repo $name) $app }
 $tools = Join-Path $app 'tools'
 [void][IO.Directory]::CreateDirectory($tools)
 $plugin = Join-Path $app 'plugins/source-metadata/yt_dlp_plugins/postprocessor'
@@ -247,6 +248,9 @@ try {
     while (-not $child.HasExited -and -not (Test-Path $env:TRACKER_FIXTURE_SIGNAL) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
     if ($child.HasExited) { $child.StandardOutput.ReadToEnd(); $child.StandardError.ReadToEnd() }
     Assert (Test-Path $env:TRACKER_FIXTURE_SIGNAL) 'actual Headless worker starts Archive-writing fixture child'
+    $managedExe = Join-Path $tools 'yt-dlp.exe'
+    Reject { Install-YtDlpUpdate $managedExe Nightly } '*yt-dlp is busy*' 'version update refuses actual Headless writer before network'
+    Reject { Restore-YtDlpPreviousVersion $managedExe } '*yt-dlp is busy*' 'version rollback refuses actual Headless writer'
     Reject { Export-TrackerBackup (Join-Path $EvidenceRoot 'busy.zip') } '*storage is busy*' 'export refuses actual Archive writer'
     Reject { Restore-Fixture } '*storage is busy*' 'import refuses actual Archive writer'
 } finally {
@@ -260,4 +264,11 @@ $c = Read-FixtureTracker PL_WORKER
 Assert ($c.last_checked_at -and $c.last_success_at) 'worker commits timestamps before lease release'
 $final = Export-TrackerBackup (Join-Path $EvidenceRoot 'after-worker.zip')
 Assert ($final.Items[0].ArchiveBytes -eq [IO.File]::ReadAllBytes($workerPaths.ArchivePath).Length -and [IO.File]::ReadAllText($workerPaths.ArchivePath).Contains('youtube last')) 'post-worker backup includes both Archive writes'
+$heldVersionGate = Enter-YtDlpGate (Join-Path $tools 'yt-dlp.exe') -Exclusive
+try {
+    $archiveHash = (Get-FileHash -LiteralPath $workerPaths.ArchivePath).Hash
+    $monitorOutput = & (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $monitorPath -CheckAll
+    Assert ($LASTEXITCODE -eq 1 -and ($monitorOutput -join "`n") -like '*yt-dlp is busy*' -and
+        (Get-FileHash -LiteralPath $workerPaths.ArchivePath).Hash -ceq $archiveHash) 'Monitor worker cannot start yt-dlp under a version writer lease'
+} finally { $heldVersionGate.Dispose() }
 "Tracker backup PASS: $checks assertions"

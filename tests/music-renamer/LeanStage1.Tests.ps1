@@ -27,7 +27,7 @@ $text=[IO.File]::ReadAllText($source)
 Assert ($text -notmatch 'MusicRenamerSettings.psm1|MusicRenamerIntegration.psm1|MusicRenamerGui.ps1|Get-DownloadRenamerSnapshot|Get-MusicRenamerPostprocessorArguments|RenamerJobGate') 'no production automatic-naming connections'
 $app=Join-Path $EvidenceRoot 'checkout'
 [void][IO.Directory]::CreateDirectory((Join-Path $app 'data'))
-foreach($name in @('YoutubeAudioDownloader.ps1','PlaylistTracker.ps1')) {Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $app}
+foreach($name in @('YoutubeAudioDownloader.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1')) {Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $app}
 $legacy=Join-Path $app 'data/music-renamer.json'
 $shell=Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
 # Both deprecated options fail before startup/persistence, including explicit false.
@@ -75,6 +75,7 @@ public static class LeanDownloadFixture {
 }
 '@
 . (Join-Path $repo 'PlaylistTracker.ps1')
+. (Join-Path $repo 'YtDlpVersionManager.ps1')
 function Ensure-Tools { }
 function Get-TrackedPlaylistAuthenticationContext {return [pscustomobject]@{Mode='None'}}
 function Resolve-AuthenticationContextValue {return [pscustomobject]@{Mode='None'}}
@@ -129,6 +130,10 @@ $blockedLease=$false
 try { $extraLease=Enter-TrackedPlaylistStorage; $extraLease.Dispose() }
 catch { $blockedLease=$_.Exception.Message -like '*storage is busy*' }
 Assert $blockedLease 'GUI tracker entry retains storage lease while native child runs'
+$blockedUpdate=$false
+try { $null=Install-YtDlpUpdate $YtDlp Stable }
+catch { $blockedUpdate=$_.Exception.Message -like '*yt-dlp is busy*' }
+Assert $blockedUpdate 'GUI native child excludes updater before network'
 Assert (Suspend-DownloadProcess) 'production pause succeeds'
 Assert ($Script:DownloadState -eq 'Paused') 'pause state retained'
 Assert (Resume-DownloadProcess) 'production resume succeeds'
@@ -143,6 +148,10 @@ Assert (-not $script:timestampSuccess) 'cancelled tracker is not recorded succes
 $extraLease=Enter-TrackedPlaylistStorage
 $extraLease.Dispose()
 Assert $true 'GUI tracker cancellation releases storage lease'
+$updateGate=Enter-YtDlpGate $YtDlp -Exclusive
+try {
+    Assert (@([IO.Directory]::GetFiles((Get-YtDlpManagementRoot $YtDlp), 'use-*.pending')).Count -eq 0) 'GUI cancellation releases version lease and use marker'
+} finally { $updateGate.Dispose() }
 foreach($failure in @('provider','authentication')) {
     Start-Download -TrackerConfiguration $configuration -TrackerConfigPath 'fixture-only' -TrackerArchivePath $archive
     $owned=$Script:ActiveProcess;$context=$Script:DownloadContext

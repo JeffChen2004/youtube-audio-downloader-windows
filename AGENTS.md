@@ -64,6 +64,7 @@
 ## Runtime and sensitive data
 
 - Do not silently introduce a dependency on ambient system Python or another undeclared global runtime. New runtime requirements need an explicit bootstrap, packaging, or deployment contract.
+- Coordinate managed yt-dlp invocations with the per-executable lease. When both locks are needed, acquire Tracker state before the yt-dlp lease. See `docs/yt-dlp-version-management.md` for publication, cancellation, and interrupted-operation handling.
 - Do not treat the runtime availability of a particular development machine as a repository invariant.
 - Never log or commit Cookie values, PO Token values, browser session material, or authentication state.
 - Downloaded media, runtime binaries, tracker runtime state, archives, and other generated runtime artifacts must not be accidentally committed.

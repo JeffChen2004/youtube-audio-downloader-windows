@@ -32,6 +32,8 @@ youtube.cookies.txt
 # Third-party downloaded tools and provider runtime
 /tools/yt-dlp.exe
 /tools/yt-dlp-nightly.exe
+/tools/yt-dlp.exe.management/
+/tools/yt-dlp-nightly.exe.management/
 /tools/ffmpeg.exe
 /tools/ffprobe.exe
 /tools/deno.exe
