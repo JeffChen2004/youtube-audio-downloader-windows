@@ -46,12 +46,16 @@ Renamer 只會選取資料夾；請自行預覽、確認後批次改名。其 GU
 
 ## 下載與品質
 
-GUI 的「下載」Tab 支援：
+左側導覽分為「下載音訊」、「播放清單」、「自動追蹤」及「工具與維護」。未儲存偏好時使用深色主題，左下方可切換淺色或深色，選擇會儲存在此 checkout 的 `data/gui-theme.txt`。標題列、原生捲動條、下拉箭頭與 Windows 系統對話框沿用系統外觀。預設與最小視窗已在隔離環境的既有顯示縮放下驗證，高 DPI 尚未驗證。
+
+「下載音訊」支援：
 
 - 單支影片或整個播放清單
 - 保留來源最佳品質或重新編碼
 - Opus、MP3、M4A、FLAC、WAV
-- Cookie 檔案、Chrome Cookie Bridge、瀏覽器直接讀取或不登入
+- Chrome Cookie Bridge（預設）、Cookie 檔案、瀏覽器直接讀取或不登入。啟動時只選擇登入方式，Cookie 匯出仍由需要認證的操作觸發
+
+工作區提供暫停、繼續和確認結束，並顯示已確認的成功、跳過與失敗計數。品質探測位於「進階音質」，完整執行紀錄可收合。
 
 「保留來源最佳品質」會對每支影片獨立使用以下優先順序：
 
@@ -67,7 +71,7 @@ GUI 的「下載」Tab 支援：
 
 ## yt-dlp 版本管理
 
-首次需要 yt-dlp 時，會驗證並安裝官方 GitHub Release。尚無偏好時預設 Nightly，既有執行檔會繼續使用。下載分頁的「版本與依賴」可查看已安裝版本與頻道、儲存 Stable／Nightly 更新偏好、手動檢查更新，以及確認後安裝、更新、切換或回退。舊安裝的來源頻道無法確認時會顯示未知。
+首次需要 yt-dlp 時，會驗證並安裝官方 GitHub Release。尚無偏好時預設 Nightly，既有執行檔會繼續使用。「工具與維護」的「版本與依賴」可查看已安裝版本與頻道、儲存 Stable／Nightly 更新偏好、手動檢查更新，以及確認後安裝、更新、切換或回退。舊安裝的來源頻道無法確認時會顯示未知。
 
 「儲存偏好」決定後續自動檢查的頻道。改選頻道後也可直接按「檢查更新」，再確認所顯示的版本。啟動自動檢查預設開啟，每 24 小時至多嘗試一次，結果顯示於執行紀錄。
 
@@ -118,13 +122,13 @@ Repository 的 `.gitignore` 排除 `data/auth/`、常見 Cookie filename、logs�
 
 ## 播放清單追蹤
 
-GUI 的「播放清單追蹤」Tab 可：
+GUI 的「播放清單」可：
 
 - 加入、編輯、啟用／停用或移除 tracker 設定
 - 查看上次檢查／成功時間、Auth Mode、輸出資料夾及 archive 項目數
 - 立即檢查全部或選定的 tracker
-- 管理 Windows 自動追蹤排程
-- 匯出及還原 Tracker 設定與 yt-dlp Archive
+
+「自動追蹤」分開顯示目前生效的 Windows 排程及尚未套用的編輯。選擇固定間隔、每日或每週後，按「套用排程」才會更新排程。「立即執行自動追蹤」會在背景檢查目前啟用的播放清單，可在「追蹤執行紀錄」查看結果。「移除排程」會停用定期執行。
 
 「啟用播放清單」只決定 Monitor 執行時是否檢查該清單；「自動追蹤」則決定 Windows 是否定期啟動 Monitor，兩者是不同設定。
 
@@ -139,9 +143,11 @@ data/tracked-playlists/<playlist_id>.archive.txt
 
 ### Tracker 備份與還原
 
-1. 在「播放清單追蹤」選擇「匯出備份」，將 Tracker 設定和 Archive 儲存為新的 ZIP。
+1. 在「工具與維護」選擇「匯出備份」，將 Tracker 設定和 Archive 儲存為新的 ZIP。
 2. 在目標 Downloader 選擇「匯入備份」，開啟 ZIP 並核對預覽。孤立 Archive 也會顯示，還原時會保留原檔。
 3. 為每個 Tracker 指定既存的絕對下載路徑與認證方式，再按「確認還原」。還原後 Tracker 預設停用，請核對設定後再啟用。Windows 排程需另行設定。
+
+預覽會區分已配對、空封存、缺少封存與孤立封存，並標示各 Tracker 的設定是否已填寫。確認後由備份還原程序驗證設定及備份指紋。
 
 備份不含媒體、舊下載路徑、Cookie 或舊認證設定。Archive 只是 yt-dlp 的記錄，仍需另外移轉及確認媒體檔案。ZIP 未加密，請妥善保存。
 
@@ -220,8 +226,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PlaylistMonitorTask.ps
 
 1. Tracker／Archive 備份還原與換機移轉（Phase 3B 已完成）。
 2. yt-dlp 版本管理與依賴狀態（Phase 4 已完成）。
-3. Downloader GUI 使用體驗與外觀優化（下一步，Phase 5）。
-4. Downloader 私人 Portable 打包與 Renamer EXE 交接。
+3. Downloader GUI 使用體驗與外觀優化（Phase 5）。
+4. Downloader 私人 Portable 打包與 Renamer EXE 交接（下一步，Phase 6）。
 5. 換機及升級驗收。
 6. 作品集整理與後續實用功能。
 

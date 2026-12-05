@@ -2,11 +2,12 @@
 
 ## Current Work
 
-- **已確認事實**：Phase 4 支援官方 Stable 與 Nightly，含首次安裝、更新、頻道切換及上一版回退。WinForms「版本與依賴」管理頻道偏好、手動檢查、啟動通知及依賴狀態。證據為 `YtDlpVersionManager.ps1`、`YtDlpVersionTasks.ps1`、`YtDlpVersionGui.ps1` 與 [版本管理契約](yt-dlp-version-management.md)。
-- **已確認事實**：Phase 3B 的 Tracker ZIP 備份、唯讀預覽與還原仍在播放清單追蹤分頁。格式與回復規則見 [備份契約](tracker-backup.md)。
+- **已確認事實**：Phase 5 WinForms 左側導覽包含「下載音訊」、「播放清單」、「自動追蹤」及「工具與維護」。切換頁面保留控制項與執行狀態。下載頁分開顯示設定與工作狀態，可收合完整紀錄，並提供暫停、繼續及確認結束操作。證據為 `DownloaderGuiLayout.ps1` 與 `YoutubeAudioDownloader.ps1`。
+- **已確認事實**：播放清單頁管理個別 Tracker。自動追蹤頁分開顯示生效中的排程、未套用的設定與「追蹤執行紀錄」，可立即在背景執行追蹤。工具與維護集中「版本與依賴」、Tracker ZIP 匯出與匯入。操作見 [README](../README.md)。
 
 ## Recent Decisions
 
+- **已確認事實**：未儲存主題偏好時使用深色，左側底部可切換主題，保留於目前 checkout 的 `data/gui-theme.txt`。一般下載初始選擇 Chrome Cookie Bridge，啟動時不匯出 Cookie。既有 Tracker 認證設定維持原值，匯入仍須明確選擇認證。證據為 `DownloaderGuiStyle.ps1`、`DownloaderGuiLayout.ps1`、`PlaylistTrackerBackupGui.ps1`。
 - **已確認事實**：ZIP v1 支援 Tracker 可移轉設定、歷史時間戳和原始 yt-dlp Archive，並以 SHA-256 驗證各項內容。孤立 Archive、空 Archive 和缺少 Archive 的 Tracker 各自保留原狀。備份排除媒體、登入資料、認證設定、舊下載路徑和排程，ZIP 本身未加密。證據為 `PlaylistTrackerBackup.ps1` 與 [格式契約](tracker-backup.md)。
 - **已確認事實**：匯入前驗證 ZIP 並顯示唯讀預覽，確認時重驗預覽指紋。使用者逐項指定既存絕對下載路徑及認證方式。新 Tracker 預設停用，Windows 排程不會自動重建。Archive 記錄不代表媒體仍存在。證據為 `PlaylistTrackerBackupGui.ps1` 與 `Import-TrackerBackup`。
 - **已確認事實**：備份還原與正式 Tracker 寫入共用狀態目錄鎖，涵蓋 GUI、Monitor worker、直接 Headless 及 yt-dlp Archive 寫入生命週期。匯入拒絕整批衝突，先發布 Archive，再發布停用的 Tracker。回復不完整會回報殘留路徑。多檔還原沒有跨檔原子性或 crash safety 保證。證據為 `PlaylistTracker.ps1`、`YoutubeAudioDownloader.ps1` 與 [寫入及回復契約](tracker-backup.md#互斥與失敗契約)。
@@ -17,15 +18,18 @@
 
 ## Repository Health
 
+- **歷史紀錄**：Phase 5C 原生隔離驗收涵蓋四頁、下載暫停與結束、Tracker 編輯、以替身驗證排程命令、備份還原及版本操作。定向回歸通過 Tracker Backup 49 項、Lean Stage 1 41 項、Renamer B2 80 項與 Accounting contract。
+- **歷史紀錄**：Phase 5D 原生隔離驗收核對雙主題、已儲存淺色偏好重啟、Cookie Bridge 預設、按鈕焦點、預設及最小尺寸、備份匯出及唯讀預覽。Updater 61 項通過。本次收尾以 SHA-256 核對 Phase 5D 原生副本與 GUI 模組、下載入口及相關資料層相符，未重跑既有驗收。
+- **未知／待確認**：原生標題列、捲動條、下拉箭頭及系統對話框沿用 Windows 外觀。視窗布局僅在驗收環境既有縮放下驗證，高 DPI 未驗證。
 - **歷史紀錄**：Phase 4B 隔離定向回歸通過 Updater 59 項、Tracker Backup 49 項、Lean Stage 1 41 項、Accounting contract 與 Cookie Bridge self-test。既有原生 GUI 驗收用合成執行檔與 Release 回應涵蓋確認、取消、回退、忙碌、故障與偏好重啟。收尾沿用既有紀錄，並比對隔離副本與目前產品檔案。Accounting contract 仍記錄既有 Failed 移除行為。
 - **已確認事實**：Phase 4C 透過產品的版本管理入口取得官方 Stable `2026.10.26`、`2026.11.23` 和 Nightly `2026.12.04.232701`。首次安裝、Stable 同頻道更新、雙向切換及手動回退已核對執行檔版號、SHA-256 和持久化狀態。原生 WinForms 抽驗確認啟動通知、Nightly 偏好與已安裝 Stable 分開顯示，以及回退目標。精確資產來源與結果見 [官方 Release 驗收](yt-dlp-version-management.md#官方-release-驗收)。
 - **未知／待確認**：實際媒體下載、EJS 求解、plugin 載入及 provider 身分。依賴視窗的檔案、版本及 HTTP 回應是各自獨立的探測結果。實際 Renamer EXE 交接仍待後續開發。
 
 ## Git / Release State
 
-- **已確認事實**：Phase 4 收尾開始時，本地與實際 GitHub `main` 同在 `c337a1ef3f1d977b747b3d0b637c52d9be19ae21`，staging 為空。收尾範圍為 Phase 4 功能、測試與文件，包含本快照。以 `git log -1`、`git status --short --branch` 與 `git ls-remote` 讀取目前狀態。
-- **已確認事實**：Repository `JeffChen2004/youtube-audio-downloader-windows` 為公開，預設分支是 `main`。收尾前的本地與遠端 tag 為 `music-renamer-integration-2026-10-08`。證據為 GitHub repository metadata、`git tag` 與遠端 ref 查詢。
+- **已確認事實**：Phase 5 收尾基準為 `1adf094ba7aff5dbba86737cff149dba6c735eef`，收尾前本地與實際 GitHub `main` 同在此 SHA。Phase 5 收尾範圍為 GUI、定向測試及文件，包含本快照。以 `git log -1`、`git status --short --branch` 與 `git ls-remote` 核對即時狀態。
+- **已確認事實**：遠端為 `JeffChen2004/youtube-audio-downloader-windows`，本地既有 tag 為 `music-renamer-integration-2026-10-08`。本輪收尾範圍是 `main` 的原始碼同步，私人打包獨立進行。
 
 ## Next Likely Step
 
-- **建議下一步**：Phase 5，Downloader GUI 使用體驗與外觀優化。沿用現有下載、Tracker、版本管理的操作契約。
+- **建議下一步**：Phase 6，Downloader 私人 Portable 打包及 Renamer EXE 交接。目前交接仍需受信任的 Renamer Source checkout。沿用既有路徑驗證、獨立行程與使用者明確觸發契約。

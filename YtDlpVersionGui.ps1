@@ -44,7 +44,16 @@ function Update-YtDlpVersionView {
     $view.Channel.Enabled = -not $mutating
     $view.Auto.Enabled = -not $mutating
     $view.Save.Enabled = -not $mutating
-    $view.Dependencies.Text = $model.Dependencies -join [Environment]::NewLine
+    $dependencyRows = $model.Dependencies -join [Environment]::NewLine
+    if ($view.DependencyRows -cne $dependencyRows) {
+        $view.DependencyRows = $dependencyRows
+        $view.Dependencies.Rows.Clear()
+        foreach ($line in $model.Dependencies) {
+            $parts = $line -split '：',2
+            if ($parts.Count -eq 1) { [void]$view.Dependencies.Rows.Add('狀態',$parts[0]) }
+            else { [void]$view.Dependencies.Rows.Add($parts[0],$parts[1]) }
+        }
+    }
     $lines = @($model.Message)
     if ($status.StateProblem -and $status.StateProblem -ne $model.Message) { $lines += $status.StateProblem }
     if ($status.OtherUseMarkersPresent) { $lines += '偵測到使用標記。執行中或中斷未處理時，版本替換會被拒絕。' }
@@ -141,6 +150,10 @@ function Receive-YtDlpVersionWork {
             $notice = if ($result.Problem) { "背景更新檢查未完成：$($result.Problem)" }
             else { "yt-dlp 可用版本：$($result.Plan.Release.Version) · $($result.Plan.Release.Channel)。請開啟「版本與依賴」。" }
             $log.AppendText($notice + [Environment]::NewLine)
+            $downloadVersionNotice.Text = if ($result.Problem) { '背景版本檢查未完成。可到工具與維護重試。' } else {
+                "yt-dlp $($result.Plan.Release.Version) 可用。前往工具與維護查看。"
+            }
+            $downloadVersionNotice.Visible=$true
         }
     }
     if ($model.View -and $model.NeedsLocal -and $work.Kind -ne 'Local') {
@@ -178,7 +191,7 @@ function Confirm-YtDlpVersionAction([switch]$Rollback) {
         $target = "$($selection.Release.Version) · $($selection.Release.Channel)"
     }
     $message = "確認$name 到 $target？"
-    if ([System.Windows.Forms.MessageBox]::Show($model.View.Dialog, $message, "確認$name", 'YesNo', 'Question', 'Button2') -ne 'Yes') {
+    if (-not (Show-DownloaderConfirmation $model.View.Dialog "確認$name" $message $name)) {
         $model.Message = "已取消$name。"
         Update-YtDlpVersionView
         return
@@ -192,45 +205,57 @@ function Show-YtDlpVersionWindow {
     if ($model.View) { $model.View.Dialog.Activate(); return }
     $dialog = [System.Windows.Forms.Form]@{
         Name='YtDlpVersionDialog'; Text='版本與依賴'; StartPosition='CenterParent'
-        ClientSize=[Drawing.Size]::new(700,500); MinimumSize=[Drawing.Size]::new(650,500)
-        Font=$model.Owner.Font
+        ClientSize=[Drawing.Size]::new(810,565); MinimumSize=[Drawing.Size]::new(720,540)
+        Font=$model.Owner.Font; AutoScaleMode='Font'
     }
-    $layout = [System.Windows.Forms.TableLayoutPanel]@{ Dock='Fill'; ColumnCount=1; RowCount=8; Padding=[System.Windows.Forms.Padding]::new(12) }
-    foreach ($row in 0..7) {
-        $style = if ($row -eq 7) { [System.Windows.Forms.RowStyle]::new('Percent',100) }
-        else { [System.Windows.Forms.RowStyle]::new('AutoSize') }
-        [void]$layout.RowStyles.Add($style)
-    }
+    $layout = New-DownloaderTable 1 14
     $dialog.Controls.Add($layout)
-    $view = @{ Dialog=$dialog; ChannelTouched=$false; SettingChannel=$false }
-    foreach ($pair in @(@('Installed',0),@('Preferred',1),@('Previous',2),@('Latest',4))) {
-        $label = [System.Windows.Forms.Label]@{ AutoSize=$true; Name=$pair[0] }
-        $layout.Controls.Add($label,0,$pair[1])
+    $view = @{ Dialog=$dialog; ChannelTouched=$false; SettingChannel=$false; DependencyRows=$null }
+    Add-DownloaderRow $layout (New-DownloaderLabel 'yt-dlp 版本' 'section')
+    $versions = New-DownloaderTable 2 8
+    $versions.AutoSize=$true
+    $versions.Tag='surface'
+    [void]$versions.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',50))
+    [void]$versions.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',50))
+    foreach ($pair in @(@('Installed',0,0),@('Preferred',1,0),@('Previous',0,1),@('Latest',1,1))) {
+        $label = New-DownloaderLabel ''
+        $label.MaximumSize=[Drawing.Size]::new(300,0)
+        $versions.Controls.Add($label,$pair[1],$pair[2])
         $view[$pair[0]] = $label
     }
-    $settings = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true }
-    $settings.Controls.Add([System.Windows.Forms.Label]@{ Text='更新頻道'; AutoSize=$true; Padding=[System.Windows.Forms.Padding]::new(0,6,0,0) })
-    $view.Channel = [System.Windows.Forms.ComboBox]@{ Name='UpdateChannel'; Width=105; DropDownStyle='DropDownList'; AccessibleName='更新頻道' }
-    [void]$view.Channel.Items.AddRange(@('Stable','Nightly'))
+    Add-DownloaderRow $layout $versions
+    $view.Channel = New-DownloaderChoice @('Stable','Nightly') 105
+    $view.Channel.Name='UpdateChannel'
+    $view.Channel.AccessibleName='更新頻道'
     $preferred = if ($model.Preference) { $model.Preference } else { Get-YtDlpDisplayTarget $model.Status }
     $view.Channel.SelectedItem = $preferred
     $view.Auto = [System.Windows.Forms.CheckBox]@{ Name='StartupCheck'; AutoSize=$true; Text='啟動時自動檢查（每 24 小時至多一次）' }
     try { $view.Auto.Checked = (Read-YtDlpStartupSettings $YtDlp).Enabled }
     catch { $model.Message = $_.Exception.Message }
-    $view.Save = [System.Windows.Forms.Button]@{ Text='儲存偏好'; AutoSize=$true }
-    $settings.Controls.AddRange(@($view.Channel,$view.Auto,$view.Save))
-    $layout.Controls.Add($settings,0,3)
+    $view.Save = New-DownloaderButton '儲存偏好'
+    Add-DownloaderRow $layout (New-DownloaderActions @((New-DownloaderLabel '更新頻道'),$view.Channel,$view.Auto,$view.Save))
 
-    $actions = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true }
     foreach ($pair in @(@('Check','檢查更新'),@('Apply','安裝／更新'),@('Rollback','回退上一版'),@('Refresh','讀取本機依賴'))) {
-        $view[$pair[0]] = [System.Windows.Forms.Button]@{ Name=$pair[0]; Text=$pair[1]; AutoSize=$true }
-        $actions.Controls.Add($view[$pair[0]])
+        $view[$pair[0]] = New-DownloaderButton $pair[1] $(if ($pair[0] -eq 'Apply') {'primary'} else {''})
+        $view[$pair[0]].Name=$pair[0]
     }
-    $layout.Controls.Add($actions,0,5)
-    $view.Notice = [System.Windows.Forms.TextBox]@{ Name='VersionNotice'; AccessibleName='版本作業結果'; Multiline=$true; ReadOnly=$true; Height=76; Dock='Fill'; ScrollBars='Vertical' }
-    $layout.Controls.Add($view.Notice,0,6)
-    $view.Dependencies = [System.Windows.Forms.TextBox]@{ Name='DependencyStatus'; AccessibleName='本機依賴狀態'; Multiline=$true; ReadOnly=$true; Dock='Fill'; ScrollBars='Vertical' }
-    $layout.Controls.Add($view.Dependencies,0,7)
+    Add-DownloaderRow $layout (New-DownloaderActions @($view.Check,$view.Apply,$view.Rollback))
+    $view.Notice = New-DownloaderLog '版本作業結果'
+    $view.Notice.Name='VersionNotice'
+    $view.Notice.Height=65
+    Add-DownloaderRow $layout $view.Notice
+    Add-DownloaderRow $layout (New-DownloaderActions @((New-DownloaderLabel '本機依賴' 'section'),$view.Refresh))
+    $view.Dependencies = [Windows.Forms.DataGridView]@{
+        Name='DependencyStatus'; AccessibleName='本機依賴狀態'; Dock='Fill'; ReadOnly=$true
+        RowHeadersVisible=$false; AllowUserToAddRows=$false; AllowUserToDeleteRows=$false
+        AutoSizeColumnsMode='Fill'; AutoSizeRowsMode='AllCells'; SelectionMode='FullRowSelect'
+    }
+    [void]$view.Dependencies.Columns.Add('Name','元件')
+    [void]$view.Dependencies.Columns.Add('Status','探測結果')
+    $view.Dependencies.Columns['Name'].FillWeight=30
+    $view.Dependencies.Columns['Status'].FillWeight=70
+    $view.Dependencies.DefaultCellStyle.WrapMode='True'
+    Add-DownloaderRow $layout $view.Dependencies 100
     $model.View = $view
     $view.Channel.Add_SelectedIndexChanged({
         $m = $Script:YtDlpVersionGui
@@ -249,6 +274,7 @@ function Show-YtDlpVersionWindow {
     $dialog.Add_FormClosed({ $Script:YtDlpVersionGui.View = $null })
     $model.NeedsLocal = $true
     Update-YtDlpVersionView
+    Set-DownloaderWindowTheme $dialog
     $dialog.Show($model.Owner)
     if (-not $model.Work) { Start-YtDlpVersionWork 'Local' }
 }

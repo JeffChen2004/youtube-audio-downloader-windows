@@ -18,6 +18,7 @@ youtube.cookies.txt
 # Runtime playlist state
 /data/tracked-playlists/
 /data/music-renamer.json
+/data/gui-theme.txt
 
 # Runtime logs
 /logs/

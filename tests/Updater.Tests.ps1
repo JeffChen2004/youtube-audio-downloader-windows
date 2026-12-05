@@ -21,11 +21,15 @@ function Reject([scriptblock]$Action,[string]$Pattern,[string]$Message){
 }
 $app=Join-Path $EvidenceRoot 'app'
 $null=New-Item -ItemType Directory -Path (Join-Path $app 'integrations/music-renamer') -Force
-foreach($name in 'YoutubeAudioDownloader.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1','YtDlpVersionTasks.ps1','YtDlpVersionGui.ps1','integrations/music-renamer/MusicRenamerLauncher.ps1'){
+foreach($name in 'YoutubeAudioDownloader.ps1','DownloaderGuiStyle.ps1','DownloaderGuiLayout.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1','YtDlpVersionTasks.ps1','YtDlpVersionGui.ps1','integrations/music-renamer/MusicRenamerLauncher.ps1'){
     Copy-Item -LiteralPath (Join-Path $repo $name) -Destination (Join-Path $app $name)
 }
 $env:YAD_TEST_NO_SHOW='1'
 . (Join-Path $app 'YoutubeAudioDownloader.ps1')
+Assert ($Script:DownloaderTheme -ceq 'Dark' -and (Get-SelectedAuthenticationContext).Mode -ceq 'CookieBridge' -and
+    -not (Test-Path -LiteralPath $CookieBridgeCookieFile)) 'fresh GUI defaults to dark and selects Cookie Bridge without creating cookies'
+Save-DownloaderTheme 'Light'
+Assert ((Read-DownloaderTheme) -ceq 'Light') 'saved light preference overrides the new default'
 $null=New-Item -ItemType Directory -Path $ToolsRoot -Force
 Add-Type -OutputAssembly $YtDlp -OutputType ConsoleApplication -TypeDefinition @'
 using System;

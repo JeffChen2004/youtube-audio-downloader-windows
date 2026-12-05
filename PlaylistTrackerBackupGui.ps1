@@ -48,95 +48,147 @@ function Show-TrackerBackupExport($Owner) {
 }
 
 function Show-TrackerBackupImportPreview($Owner, [string]$Path, $Preview) {
-    $dialog = [System.Windows.Forms.Form]@{
-        Text = '匯入備份預覽'; StartPosition = 'CenterParent'; ClientSize = [Drawing.Size]::new(920, 440)
-        MinimumSize = [Drawing.Size]::new(750, 360); ShowInTaskbar = $true; MinimizeBox = $false
-        Font = $Owner.Font
+    $dialog = [Windows.Forms.Form]@{
+        Text='匯入備份預覽'; StartPosition='CenterParent'; ClientSize=[Drawing.Size]::new(960,510)
+        MinimumSize=[Drawing.Size]::new(790,480); MinimizeBox=$false; Font=$Owner.Font; AutoScaleMode='Font'
     }
     try {
-        $layout = [System.Windows.Forms.TableLayoutPanel]@{ Dock='Fill'; RowCount=3; ColumnCount=1; Padding=[System.Windows.Forms.Padding]::new(10) }
-        [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize'))
-        [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new('Percent',100))
-        [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize'))
+        $layout=New-DownloaderTable 1 14
         $dialog.Controls.Add($layout)
-        $hint = [System.Windows.Forms.Label]@{
-            AutoSize=$true; MaximumSize=[Drawing.Size]::new(700,0)
-            Text=('請逐項填寫既存的絕對下載路徑並選擇認證。CookieFile 需填新 Cookie 檔案路徑，Browser 需選瀏覽器。' +
-                  [Environment]::NewLine + '匯入的 Tracker 一律停用。Archive 記錄不代表實際媒體仍存在。')
+        Add-DownloaderRow $layout (New-DownloaderLabel '預覽與還原設定' 'section')
+        Add-DownloaderRow $layout (New-DownloaderLabel '匯入後清單為停用。封存記錄不代表媒體仍存在，Windows 排程不會重建。' 'muted')
+        $body=New-DownloaderTable 2
+        [void]$body.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',53))
+        [void]$body.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',47))
+        Add-DownloaderRow $layout $body 100
+        $grid=[Windows.Forms.DataGridView]@{
+            Dock='Fill'; ReadOnly=$true; AllowUserToAddRows=$false; AllowUserToDeleteRows=$false
+            RowHeadersVisible=$false; SelectionMode='FullRowSelect'; MultiSelect=$false
+            AutoSizeColumnsMode='Fill'; ColumnHeadersHeightSizeMode='AutoSize'; AccessibleName='備份項目'
         }
-        $layout.Controls.Add($hint,0,0)
-        $grid = [System.Windows.Forms.DataGridView]@{
-            Dock='Fill'; AllowUserToAddRows=$false; AllowUserToDeleteRows=$false; RowHeadersVisible=$false
-            AutoSizeColumnsMode='Fill'; MultiSelect=$false; EditMode='EditOnEnter'
-            AccessibleName='備份項目和還原設定'
+        foreach ($column in @(@('Title','項目',42),@('Archive','封存狀態',29),@('Ready','設定狀態',29))) {
+            [void]$grid.Columns.Add($column[0],$column[1])
+            $grid.Columns[$column[0]].FillWeight=$column[2]
         }
-        $layout.Controls.Add($grid,0,1)
-        foreach ($column in @(
-            @{ Name='Identity'; Header='Tracker / ID'; Weight=140; ReadOnly=$true }
-            @{ Name='Archive'; Header='Archive 狀態'; Weight=100; ReadOnly=$true }
-            @{ Name='OutputFolder'; Header='新下載資料夾'; Weight=160; ReadOnly=$false }
-            @{ Name='AuthMode'; Header='認證方式'; Weight=90; Values=@('None','CookieFile','CookieBridge','Browser') }
-            @{ Name='CookieFilePath'; Header='新 Cookie 檔案路徑'; Weight=145; ReadOnly=$false }
-            @{ Name='Browser'; Header='瀏覽器'; Weight=75; Values=@('chrome','edge','firefox','brave') }
-        )) {
-            if ($column['Values']) {
-                $control = [System.Windows.Forms.DataGridViewComboBoxColumn]::new()
-                $control.Items.AddRange([object[]]$column['Values'])
-            } else {
-                $control = [System.Windows.Forms.DataGridViewTextBoxColumn]::new()
-                $control.ReadOnly = $column.ReadOnly
-            }
-            $control.Name = $column.Name
-            $control.HeaderText = $column.Header
-            $control.FillWeight = $column.Weight
-            $control.SortMode = 'NotSortable'
-            [void]$grid.Columns.Add($control)
-        }
-        $firstEditableRow = $null
+        $grid.RowTemplate.Height=29
+        $body.Controls.Add($grid,0,0)
+        $edit=New-DownloaderTable 1 12
+        $edit.Tag='surface'
+        $body.Controls.Add($edit,1,0)
+        Add-DownloaderRow $edit (New-DownloaderLabel '選取項目設定' 'section')
+        $identity=[Windows.Forms.TextBox]@{ ReadOnly=$true; Dock='Top'; AccessibleName='選取項目的名稱與 ID' }
+        Add-DownloaderRow $edit $identity
+        $instructions=New-DownloaderLabel '選擇一筆清單。' 'muted'
+        Add-DownloaderRow $edit $instructions
+        $fields=New-DownloaderTable
+        $fields.AutoSize=$true
+        Add-DownloaderRow $edit $fields
+        $pathEntry=[Windows.Forms.TextBox]@{ Dock='Top'; AccessibleName='新下載資料夾' }
+        $browse=New-DownloaderButton '選擇資料夾…'
+        Add-DownloaderRow $fields (New-DownloaderLabel '新下載資料夾')
+        Add-DownloaderRow $fields $pathEntry
+        Add-DownloaderRow $fields (New-DownloaderActions @($browse))
+        $modes=@('None','CookieFile','CookieBridge','Browser')
+        $auth=New-DownloaderChoice (@('請選擇認證方式') + @($modes | ForEach-Object { Get-DownloaderAuthLabel $_ })) 216
+        $auth.AccessibleName='新認證方式'
+        Add-DownloaderRow $fields (New-DownloaderLabel '認證方式')
+        Add-DownloaderRow $fields $auth
+        $cookieGroup=New-DownloaderTable
+        $cookieGroup.AutoSize=$true
+        $cookie=[Windows.Forms.TextBox]@{ Dock='Top'; AccessibleName='新 Cookie 檔案路徑' }
+        Add-DownloaderRow $cookieGroup (New-DownloaderLabel '新 Cookie 檔案路徑')
+        Add-DownloaderRow $cookieGroup $cookie
+        Add-DownloaderRow $fields $cookieGroup
+        $browserGroup=New-DownloaderTable
+        $browserGroup.AutoSize=$true
+        $browser=New-DownloaderChoice @('請選擇瀏覽器','chrome','edge','firefox','brave') 155
+        $browser.AccessibleName='瀏覽器'
+        Add-DownloaderRow $browserGroup (New-DownloaderLabel '瀏覽器')
+        Add-DownloaderRow $browserGroup $browser
+        Add-DownloaderRow $fields $browserGroup
+
+        $summary=New-DownloaderLabel '' 'muted'
+        Add-DownloaderRow $layout $summary
+        $confirm=New-DownloaderButton '確認還原' 'primary'
+        $cancel=New-DownloaderButton '取消'
+        $cancel.DialogResult='Cancel'
+        $dialog.CancelButton=$cancel
+        Add-DownloaderRow $layout (New-DownloaderActions @($confirm,$cancel))
+        $editor=@{ Loading=$false }
         foreach ($item in $Preview.Items) {
-            $name = $item.Id
-            if ($item.Configuration -and $item.Configuration.playlist_title -cne $item.Id) {
-                $name = "$($item.Configuration.playlist_title) [$($item.Id)]"
-            }
-            $archive = if ($item.IsOrphanArchive) { '孤立 Archive' } elseif ($item.HasArchive) { '含 Archive' } else { '缺少 Archive' }
-            $index = $grid.Rows.Add([object[]]@($name,$archive))
-            $row = $grid.Rows[$index]
-            $row.Tag = $item
-            $row.ReadOnly = $item.IsOrphanArchive
-            $row.Cells['Identity'].ToolTipText = $name
-            if (-not $row.ReadOnly -and $null -eq $firstEditableRow) { $firstEditableRow = $row }
+            $name=if ($item.Configuration) { $item.Configuration.playlist_title } else { $item.Id }
+            $archive=if ($item.IsOrphanArchive) {'孤立封存'} elseif (-not $item.HasArchive) {'缺少封存'} elseif ($item.ArchiveBytes -eq 0) {'空封存'} else {'已配對'}
+            $index=$grid.Rows.Add($name,$archive,$(if ($item.IsOrphanArchive) {'無需設定'} else {'待填寫'}))
+            $grid.Rows[$index].Tag=@{ Item=$item; OutputFolder=''; AuthMode=''; CookieFilePath=''; Browser=''; Ready=$item.IsOrphanArchive }
         }
-        $buttons = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true; FlowDirection='RightToLeft' }
-        $confirm = [System.Windows.Forms.Button]@{ Text='確認還原'; AutoSize=$true; Enabled=($Preview.Items.Count -gt 0) }
-        $cancel = [System.Windows.Forms.Button]@{ Text='取消'; AutoSize=$true; DialogResult='Cancel' }
-        $buttons.Controls.AddRange(@($cancel,$confirm))
-        $layout.Controls.Add($buttons,0,2)
-        $dialog.CancelButton = $cancel
-        $dialog.Tag = $null
-        if ($null -ne $firstEditableRow) {
-            $grid.CurrentCell = $firstEditableRow.Cells['OutputFolder']
+        $updateReadiness={
+            $missing=@($grid.Rows | Where-Object { -not $_.Tag.Ready }).Count
+            $summary.Text=if ($missing) { "尚有 $missing 個項目需要填寫設定。" } else { '設定已填寫。確認還原時會驗證後再寫入。' }
+            $confirm.Enabled=$grid.Rows.Count -gt 0 -and $missing -eq 0
         }
-        $confirm.Add_Click({
-            if (-not $grid.EndEdit()) { return }
-            $settings = @{}
-            foreach ($row in $grid.Rows) {
-                if ($row.Tag.IsOrphanArchive) { continue }
-                $setting = @{
-                    OutputFolder = ([string]$row.Cells['OutputFolder'].Value).Trim()
-                    AuthMode = [string]$row.Cells['AuthMode'].Value
-                }
-                if ($setting.AuthMode -eq 'CookieFile') { $setting.CookieFilePath = ([string]$row.Cells['CookieFilePath'].Value).Trim() }
-                if ($setting.AuthMode -eq 'Browser') { $setting.Browser = [string]$row.Cells['Browser'].Value }
-                $settings.Add($row.Tag.Id, $setting)
-            }
-            $confirm.Enabled = $false
+        $loadItem={
+            $editor.Loading=$true
             try {
-                $dialog.Tag = Import-TrackerBackup -Path $Path -ExpectedFingerprint $Preview.Fingerprint -TrackerSettings $settings -Confirmed
-                $dialog.DialogResult = 'OK'
-            } catch {
-                Show-TrackerBackupFailure $dialog '匯入' $_.Exception '無法還原備份'
-            } finally { $confirm.Enabled = $true }
+                $entry=if ($grid.CurrentRow) {$grid.CurrentRow.Tag}
+                $identity.Text=if ($entry.Item.Configuration) { "$($entry.Item.Configuration.playlist_title) [$($entry.Item.Id)]" } else { [string]$entry.Item.Id }
+                $fields.Visible=$entry -and -not $entry.Item.IsOrphanArchive
+                $instructions.Text=if ($entry.Item.IsOrphanArchive) {'保留孤立封存，無需額外設定。'} elseif ($entry) {'指定這台電腦的既有資料夾與認證方式。'} else {'選擇一筆清單。'}
+                $pathEntry.Text=[string]$entry.OutputFolder
+                $auth.SelectedIndex=1+[array]::IndexOf($modes,[string]$entry.AuthMode)
+                $cookie.Text=[string]$entry.CookieFilePath
+                $browser.SelectedIndex=[Math]::Max(0,$browser.Items.IndexOf([string]$entry.Browser))
+                $cookieGroup.Visible=$entry.AuthMode -eq 'CookieFile'
+                $browserGroup.Visible=$entry.AuthMode -eq 'Browser'
+            } finally { $editor.Loading=$false }
+        }
+        $saveItem={
+            if ($editor.Loading -or -not $grid.CurrentRow -or $grid.CurrentRow.Tag.Item.IsOrphanArchive) { return }
+            $row=$grid.CurrentRow
+            $entry=$row.Tag
+            $entry.OutputFolder=$pathEntry.Text.Trim()
+            $entry.AuthMode=if ($auth.SelectedIndex -gt 0) { $modes[$auth.SelectedIndex-1] } else { '' }
+            $entry.CookieFilePath=$cookie.Text.Trim()
+            $entry.Browser=if ($browser.SelectedIndex -gt 0) { [string]$browser.SelectedItem } else { '' }
+            $cookieGroup.Visible=$entry.AuthMode -eq 'CookieFile'
+            $browserGroup.Visible=$entry.AuthMode -eq 'Browser'
+            $entry.Ready=[bool]($entry.OutputFolder -and $entry.AuthMode -and
+                ($entry.AuthMode -ne 'CookieFile' -or $entry.CookieFilePath) -and ($entry.AuthMode -ne 'Browser' -or $entry.Browser))
+            $row.Cells['Ready'].Value=if ($entry.Ready) {'已填寫'} else {'待填寫'}
+            & $updateReadiness
+        }
+        $grid.Add_CurrentCellChanged({ & $loadItem })
+        $pathEntry.Add_TextChanged({ & $saveItem })
+        $auth.Add_SelectedIndexChanged({ & $saveItem })
+        $cookie.Add_TextChanged({ & $saveItem })
+        $browser.Add_SelectedIndexChanged({ & $saveItem })
+        $browse.Add_Click({
+            $picker=[Windows.Forms.FolderBrowserDialog]::new()
+            try { if ($picker.ShowDialog($dialog) -eq 'OK') { $pathEntry.Text=$picker.SelectedPath } }
+            finally { $picker.Dispose() }
         })
+        $confirm.Add_Click({
+            $settings=@{}
+            foreach ($row in $grid.Rows) {
+                $entry=$row.Tag
+                if ($entry.Item.IsOrphanArchive) { continue }
+                if (-not $entry.Ready) { return }
+                $setting=@{ OutputFolder=$entry.OutputFolder; AuthMode=$entry.AuthMode }
+                if ($setting.AuthMode -eq 'CookieFile') { $setting.CookieFilePath=$entry.CookieFilePath }
+                if ($setting.AuthMode -eq 'Browser') { $setting.Browser=$entry.Browser }
+                $settings.Add($entry.Item.Id,$setting)
+            }
+            if (-not (Show-DownloaderConfirmation $dialog '確認還原' '還原已確認的項目？匯入的追蹤清單將保持停用。' '還原')) { return }
+            $confirm.Enabled=$false
+            try {
+                $dialog.Tag=Import-TrackerBackup -Path $Path -ExpectedFingerprint $Preview.Fingerprint -TrackerSettings $settings -Confirmed
+                $dialog.DialogResult='OK'
+            } catch { Show-TrackerBackupFailure $dialog '匯入' $_.Exception '無法還原備份' }
+            finally { & $updateReadiness }
+        })
+        if ($grid.Rows.Count) { $grid.CurrentCell=$grid.Rows[0].Cells[0] }
+        & $loadItem
+        & $updateReadiness
+        Set-DownloaderWindowTheme $dialog
         if ($dialog.ShowDialog($Owner) -eq 'OK') { return $dialog.Tag }
     } finally { $dialog.Dispose() }
 }

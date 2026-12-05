@@ -2,7 +2,7 @@
 
 Phase 3B 資料層以 Windows PowerShell 5.1 為執行基準。先在同一個 script scope 載入 `PlaylistTracker.ps1` 與 `PlaylistTrackerBackup.ps1`。匯出和匯入使用 `Initialize-PlaylistTrackerStorage` 選定的 Downloader 狀態目錄。只讀驗證及預覽可獨立執行。
 
-在播放清單追蹤分頁使用「匯出備份」或「匯入備份」。匯入先顯示備份項目及 Archive 狀態，逐項填入新下載路徑並選擇認證後，再按「確認還原」。取消預覽不會寫入。還原的 Tracker 會停用，Archive 也不代表媒體仍存在。
+在「工具與維護」使用「匯出備份」或「匯入備份」。匯入預覽列出配對、空封存、缺少封存及孤立封存。選取清單，在右側逐項指定新下載路徑與認證方式，填妥後按「確認還原」。取消預覽不會寫入。還原的 Tracker 會停用，Archive 也不代表媒體仍存在。
 
 ## ZIP v1
 

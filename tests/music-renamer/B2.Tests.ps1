@@ -143,7 +143,10 @@ foreach ($name in @('Start-Download','Start-TrackedPlaylistBatch')) {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     . ([scriptblock]::Create($fn.Extent.Text))
 }
-Initialize-MusicRenamerFolderHandoff
+$handoffButton=[System.Windows.Forms.Button]@{Text='Music Renamer';AutoSize=$true}
+$handoffStatus=[System.Windows.Forms.Label]@{AutoSize=$true}
+$buttonLine.Controls.AddRange(@($handoffButton,$handoffStatus))
+Initialize-MusicRenamerFolderHandoff $handoffButton $handoffStatus
 $form.Show()
 function Select-MusicRenamerGuiCheckout { return $script:selection }
 $script:selection=$null

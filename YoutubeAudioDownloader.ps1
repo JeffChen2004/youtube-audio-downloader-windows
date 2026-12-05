@@ -1034,16 +1034,28 @@ function Get-TrackedPlaylistSnapshot {
 }
 
 function Show-TrackerAddModeDialog {
-    $dialog = [System.Windows.Forms.Form]@{ Text='加入追蹤播放清單'; Size=[System.Drawing.Size]::new(510,230); StartPosition='CenterParent'; FormBorderStyle='FixedDialog'; MaximizeBox=$false; MinimizeBox=$false; ShowInTaskbar=$false }
-    $description = [System.Windows.Forms.Label]@{ Text='選擇初始追蹤方式：'; AutoSize=$true; Location=[System.Drawing.Point]::new(20,18) }
-    $fromNow = [System.Windows.Forms.RadioButton]@{ Text='從現在開始追蹤（目前項目只標記為已知，不下載）'; AutoSize=$true; Checked=$true; Location=[System.Drawing.Point]::new(24,52) }
-    $backfill = [System.Windows.Forms.RadioButton]@{ Text='補齊目前播放清單（下載 archive 中尚未記錄的項目）'; AutoSize=$true; Location=[System.Drawing.Point]::new(24,86) }
-    $ok = [System.Windows.Forms.Button]@{ Text='加入'; DialogResult=[System.Windows.Forms.DialogResult]::OK; Location=[System.Drawing.Point]::new(310,135); Size=[System.Drawing.Size]::new(78,30) }
-    $cancel = [System.Windows.Forms.Button]@{ Text='取消'; DialogResult=[System.Windows.Forms.DialogResult]::Cancel; Location=[System.Drawing.Point]::new(397,135); Size=[System.Drawing.Size]::new(78,30) }
-    $dialog.Controls.AddRange(@($description,$fromNow,$backfill,$ok,$cancel)); $dialog.AcceptButton=$ok; $dialog.CancelButton=$cancel
+    $dialog = [Windows.Forms.Form]@{
+        Text='初始追蹤方式'; ClientSize=[Drawing.Size]::new(550,205); StartPosition='CenterParent'
+        Font=$form.Font; AutoScaleMode='Font'; FormBorderStyle='FixedDialog'; MaximizeBox=$false; MinimizeBox=$false; ShowInTaskbar=$false
+    }
     try {
-        if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
-        return $(if ($fromNow.Checked) { 'FromNow' } else { 'Backfill' })
+        $layout=New-DownloaderTable 1 14
+        $dialog.Controls.Add($layout)
+        Add-DownloaderRow $layout (New-DownloaderLabel '初始追蹤方式' 'section')
+        $fromNow=[Windows.Forms.RadioButton]@{Text='從現在開始追蹤（現有項目標記為已知）'; AutoSize=$true; Checked=$true}
+        $backfill=[Windows.Forms.RadioButton]@{Text='補齊目前播放清單（下載封存未記錄的項目）'; AutoSize=$true}
+        Add-DownloaderRow $layout $fromNow
+        Add-DownloaderRow $layout $backfill
+        Add-DownloaderRow $layout ([Windows.Forms.Panel]::new()) 100
+        $ok=New-DownloaderButton '加入' 'primary'; $ok.DialogResult='OK'
+        $cancel=New-DownloaderButton '取消'; $cancel.DialogResult='Cancel'
+        Add-DownloaderRow $layout (New-DownloaderActions @($ok,$cancel))
+        $dialog.AcceptButton=$ok
+        $dialog.CancelButton=$cancel
+        Set-DownloaderWindowTheme $dialog
+        if ($dialog.ShowDialog($form) -ne 'OK') { return $null }
+        if ($fromNow.Checked) { return 'FromNow' }
+        return 'Backfill'
     } finally { $dialog.Dispose() }
 }
 
@@ -1492,32 +1504,6 @@ function Stop-DownloadProcessTree {
         $Script:DownloadState = $previousState
         $cancelButton.Text = if ($previousState -eq 'Paused') { '已暫停' } else { '停止' }
         $cancelButton.Enabled = $true
-    }
-}
-
-function Show-DownloadControlDialog {
-    if ($Script:DownloadState -eq 'Running') {
-        if (-not (Suspend-DownloadProcess)) {
-            $choice=[System.Windows.Forms.MessageBox]::Show($form,'無法暫停下載。是否結束目前下載？','下載控制','YesNo','Question')
-            if ($choice -eq 'Yes') { Stop-DownloadProcessTree }
-            return
-        }
-    } elseif ($Script:DownloadState -ne 'Paused') {
-        return
-    }
-    $newLine = [Environment]::NewLine
-    $message = '下載已暫停。' + $newLine + $newLine + '選擇「是」繼續下載。' + $newLine + '選擇「否」結束目前下載。'
-    $choice = [System.Windows.Forms.MessageBox]::Show(
-        $form,
-        $message,
-        '下載控制：是＝繼續，否＝結束',
-        [System.Windows.Forms.MessageBoxButtons]::YesNo,
-        [System.Windows.Forms.MessageBoxIcon]::Question
-    )
-    if ($choice -eq [System.Windows.Forms.DialogResult]::Yes) {
-        [void](Resume-DownloadProcess)
-    } else {
-        Stop-DownloadProcessTree
     }
 }
 
@@ -2070,20 +2056,13 @@ if ($Script:HeadlessMode) {
 }
 
 . (Join-Path $AppRoot 'integrations\music-renamer\MusicRenamerLauncher.ps1')
-$form = [System.Windows.Forms.Form]@{ Text = 'YouTube 音訊下載器'; Size = [System.Drawing.Size]::new(980, 760); StartPosition = 'CenterScreen'; MinimumSize = [System.Drawing.Size]::new(900,680); Font = [System.Drawing.Font]::new('Microsoft JhengHei UI', 10) }
-$tabControl = [System.Windows.Forms.TabControl]@{ Dock='Fill'; Padding=[System.Drawing.Point]::new(14,5) }
-$downloadTab = [System.Windows.Forms.TabPage]@{ Text='下載'; Padding=[System.Windows.Forms.Padding]::new(3) }
-$trackerTab = [System.Windows.Forms.TabPage]@{ Text='播放清單追蹤'; Padding=[System.Windows.Forms.Padding]::new(3) }
-$tabControl.TabPages.AddRange(@($downloadTab,$trackerTab))
-$form.Controls.Add($tabControl)
+$form = [System.Windows.Forms.Form]@{
+    Text='YouTube 音訊下載器'; Size=[Drawing.Size]::new(1120,800); MinimumSize=[Drawing.Size]::new(900,680)
+    StartPosition='CenterScreen'; Font=[Drawing.Font]::new('Microsoft JhengHei UI',10); AutoScaleMode='Font'
+}
+. (Join-Path $AppRoot 'DownloaderGuiStyle.ps1')
+. (Join-Path $AppRoot 'DownloaderGuiLayout.ps1')
 
-$panel = [System.Windows.Forms.TableLayoutPanel]@{ Dock = 'Fill'; Padding = [System.Windows.Forms.Padding]::new(18); ColumnCount = 2; RowCount = 10 }
-[void]$panel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Absolute, 118))
-[void]$panel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-1..8 | ForEach-Object { [void]$panel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::AutoSize)) }
-[void]$panel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-[void]$panel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
-$downloadTab.Controls.Add($panel)
 $form.Add_FormClosed({
     if ($downloadTimer) { $downloadTimer.Stop() }
     if ($Script:DownloadState -in @('Running', 'Paused')) {
@@ -2100,152 +2079,6 @@ $form.Add_FormClosed({
     }
 })
 
-function Add-Label([string]$text, [int]$row) { $c=[System.Windows.Forms.Label]@{Text=$text; Anchor='Left'; AutoSize=$true; Margin=[System.Windows.Forms.Padding]::new(3,9,8,9)}; $panel.Controls.Add($c,0,$row) }
-Add-Label 'YouTube 網址' 0
-$urlLine = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true; WrapContents=$false }
-$urlBox = [System.Windows.Forms.TextBox]@{ Width=500; Margin=[System.Windows.Forms.Padding]::new(0,3,5,3) }
-$probeButton = [System.Windows.Forms.Button]@{ Text='檢查可用品質'; AutoSize=$true }
-$urlLine.Controls.AddRange(@($urlBox,$probeButton)); $panel.Controls.Add($urlLine,1,0)
-Add-Label '下載範圍' 1
-$playlistCheck = [System.Windows.Forms.CheckBox]@{ Text='下載整個播放清單（取消勾選即只下載此影片）'; Checked=$true; AutoSize=$true; Margin=[System.Windows.Forms.Padding]::new(3,7,3,7) }; $panel.Controls.Add($playlistCheck,1,1)
-Add-Label '品質模式' 2
-$qualityModeLine = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true; WrapContents=$false }
-$qualityModeBox = [System.Windows.Forms.ComboBox]@{ DropDownStyle='DropDownList'; Width=220 }; [void]$qualityModeBox.Items.AddRange(@('保留來源最佳品質','重新編碼')); $qualityModeBox.SelectedIndex=0
-$sourcePriorityLabel = [System.Windows.Forms.Label]@{ Text='優先：774 → 141 → 251'; AutoSize=$true; ForeColor=[System.Drawing.Color]::DimGray; Font=[System.Drawing.Font]::new('Microsoft JhengHei UI',9); Margin=[System.Windows.Forms.Padding]::new(10,6,3,3) }
-$qualityModeLine.Controls.AddRange(@($qualityModeBox,$sourcePriorityLabel)); $panel.Controls.Add($qualityModeLine,1,2)
-Add-Label '音訊格式' 3
-$formatBox = [System.Windows.Forms.ComboBox]@{ DropDownStyle='DropDownList'; Width=170 }; [void]$formatBox.Items.AddRange(@('opus','mp3','m4a','flac','wav')); $formatBox.SelectedItem='opus'; $panel.Controls.Add($formatBox,1,3)
-Add-Label '轉碼品質' 4
-$qualityBox = [System.Windows.Forms.ComboBox]@{ DropDownStyle='DropDownList'; Width=170 }; [void]$qualityBox.Items.AddRange(@('0（最佳）','64K','96K','128K','160K','192K','256K','320K')); $qualityBox.SelectedItem='0（最佳）'; $panel.Controls.Add($qualityBox,1,4)
-function Update-QualityControls {
-    $reencode = $qualityModeBox.SelectedItem -eq '重新編碼'
-    $formatBox.Enabled = $reencode
-    $qualityBox.Enabled = $reencode
-}
-$qualityModeBox.Add_SelectedIndexChanged({ Update-QualityControls })
-Update-QualityControls
-Add-Label '登入方式' 5
-$authLine = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true; WrapContents=$false }
-$authModeBox = [System.Windows.Forms.ComboBox]@{ DropDownStyle='DropDownList'; Width=190 }; [void]$authModeBox.Items.AddRange(@('不使用登入','Cookie 檔案','Chrome Cookie Bridge','瀏覽器直接讀取')); $authModeBox.SelectedIndex=0
-$browserBox = [System.Windows.Forms.ComboBox]@{ DropDownStyle='DropDownList'; Width=120 }; [void]$browserBox.Items.AddRange(@('Chrome','Edge','Firefox','Brave')); $browserBox.SelectedIndex=0
-$authLine.Controls.AddRange(@($authModeBox,$browserBox)); $panel.Controls.Add($authLine,1,5)
-Add-Label 'Cookies 檔案' 6
-$cookieLine = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true; WrapContents=$false }
-$cookieFileBox = [System.Windows.Forms.TextBox]@{ Width=520 }
-$cookieBrowseButton = [System.Windows.Forms.Button]@{ Text='選擇…'; AutoSize=$true }
-$cookieBrowseButton.Add_Click({ $d=[System.Windows.Forms.OpenFileDialog]::new(); $d.Filter='Cookie files (*.txt)|*.txt|All files (*.*)|*.*'; $d.Title='選擇 Netscape cookies.txt'; if($d.ShowDialog() -eq 'OK'){$cookieFileBox.Text=$d.FileName; $authModeBox.SelectedItem='Cookie 檔案'} })
-$cookieLine.Controls.AddRange(@($cookieFileBox,$cookieBrowseButton)); $panel.Controls.Add($cookieLine,1,6)
-function Update-AuthenticationControls {
-    $cookieMode = $authModeBox.SelectedItem -eq 'Cookie 檔案'
-    $browserMode = $authModeBox.SelectedItem -eq '瀏覽器直接讀取'
-    $cookieFileBox.Enabled = $cookieMode
-    $cookieBrowseButton.Enabled = $cookieMode
-    $browserBox.Enabled = $browserMode
-}
-$urlBox.Add_TextChanged({ $Script:FormatProbeCache = $null })
-$cookieFileBox.Add_TextChanged({ $Script:FormatProbeCache = $null })
-$browserBox.Add_SelectedIndexChanged({ $Script:FormatProbeCache = $null })
-$authModeBox.Add_SelectedIndexChanged({ $Script:FormatProbeCache = $null; Update-AuthenticationControls })
-Update-AuthenticationControls
-Add-Label '輸出資料夾' 7
-$folderLine = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true; WrapContents=$false }
-$folderBox = [System.Windows.Forms.TextBox]@{ Width=520; Text=$OutputRoot }; $browseButton = [System.Windows.Forms.Button]@{ Text='選擇…'; AutoSize=$true }
-$browseButton.Add_Click({ $d=[System.Windows.Forms.FolderBrowserDialog]::new(); $d.SelectedPath=$folderBox.Text; if($d.ShowDialog() -eq 'OK'){$folderBox.Text=$d.SelectedPath} }); $folderLine.Controls.AddRange(@($folderBox,$browseButton)); $panel.Controls.Add($folderLine,1,7)
-Add-Label '執行紀錄' 8
-$log = [System.Windows.Forms.TextBox]@{ Dock='Fill'; Multiline=$true; ScrollBars='Vertical'; ReadOnly=$true; BackColor=[System.Drawing.Color]::FromArgb(28,31,35); ForeColor=[System.Drawing.Color]::Gainsboro; Font=[System.Drawing.Font]::new('Consolas',9); Margin=[System.Windows.Forms.Padding]::new(3,5,3,8) }; $panel.Controls.Add($log,1,8)
-$buttonLine = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true; FlowDirection='RightToLeft' }
-$startButton = [System.Windows.Forms.Button]@{ Text='開始下載'; AutoSize=$true; Padding=[System.Windows.Forms.Padding]::new(12,4,12,4); BackColor=[System.Drawing.Color]::FromArgb(0,120,215); ForeColor=[System.Drawing.Color]::White; FlatStyle='Flat'; UseVisualStyleBackColor=$false }
-$cancelButton = [System.Windows.Forms.Button]@{ Text='停止'; AutoSize=$true; Enabled=$false }
-$openButton = [System.Windows.Forms.Button]@{ Text='開啟下載資料夾'; AutoSize=$true }
-$updateButton = [System.Windows.Forms.Button]@{ Text='版本與依賴'; AutoSize=$true }
-$buttonLine.Controls.AddRange(@($startButton,$cancelButton,$openButton,$updateButton)); $panel.Controls.Add($buttonLine,1,9)
-
-# The tracker tab is a local-state management surface. Refreshing it reads
-# tracker JSON/archive files only and never contacts YouTube.
-$trackerPanel = [System.Windows.Forms.TableLayoutPanel]@{ Dock='Fill'; Padding=[System.Windows.Forms.Padding]::new(12); ColumnCount=1; RowCount=4 }
-[void]$trackerPanel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent,48))
-[void]$trackerPanel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
-[void]$trackerPanel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
-[void]$trackerPanel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent,52))
-$trackerTab.Controls.Add($trackerPanel)
-
-$trackerGrid = [System.Windows.Forms.DataGridView]@{ Dock='Fill'; ReadOnly=$true; AllowUserToAddRows=$false; AllowUserToDeleteRows=$false; AllowUserToResizeRows=$false; RowHeadersVisible=$false; SelectionMode='FullRowSelect'; MultiSelect=$false; AutoSizeColumnsMode='Fill'; Margin=[System.Windows.Forms.Padding]::new(3,3,3,8) }
-[void]$trackerGrid.Columns.Add('Title','播放清單名稱')
-[void]$trackerGrid.Columns.Add('Enabled','Enabled')
-[void]$trackerGrid.Columns.Add('Auth','Auth Mode')
-[void]$trackerGrid.Columns.Add('LastChecked','上次檢查時間')
-[void]$trackerGrid.Columns.Add('LastSuccess','上次成功時間')
-[void]$trackerGrid.Columns.Add('Output','輸出資料夾')
-[void]$trackerGrid.Columns.Add('ArchiveCount','Archive 項目數')
-$trackerGrid.Columns['Title'].FillWeight=125; $trackerGrid.Columns['Enabled'].FillWeight=55; $trackerGrid.Columns['Auth'].FillWeight=75
-$trackerGrid.Columns['LastChecked'].FillWeight=90; $trackerGrid.Columns['LastSuccess'].FillWeight=90; $trackerGrid.Columns['Output'].FillWeight=135; $trackerGrid.Columns['ArchiveCount'].FillWeight=65
-$trackerPanel.Controls.Add($trackerGrid,0,0)
-
-$trackerButtonLine = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true; WrapContents=$true; Margin=[System.Windows.Forms.Padding]::new(3,0,3,8) }
-$trackAddButton = [System.Windows.Forms.Button]@{ Text='加入播放清單'; AutoSize=$true }
-$trackEditButton = [System.Windows.Forms.Button]@{ Text='編輯'; AutoSize=$true }
-$trackToggleButton = [System.Windows.Forms.Button]@{ Text='啟用 / 停用'; AutoSize=$true }
-$trackRemoveButton = [System.Windows.Forms.Button]@{ Text='移除'; AutoSize=$true }
-$trackSelectedButton = [System.Windows.Forms.Button]@{ Text='檢查選取項目'; AutoSize=$true }
-$trackCheckButton = [System.Windows.Forms.Button]@{ Text='立即檢查全部'; AutoSize=$true }
-$trackExportButton = [System.Windows.Forms.Button]@{ Text='匯出備份'; AutoSize=$true }
-$trackImportButton = [System.Windows.Forms.Button]@{ Text='匯入備份'; AutoSize=$true }
-$trackerButtonLine.Controls.AddRange(@($trackAddButton,$trackEditButton,$trackToggleButton,$trackRemoveButton,$trackSelectedButton,$trackCheckButton,$trackExportButton,$trackImportButton))
-$trackerPanel.Controls.Add($trackerButtonLine,0,1)
-
-$automationGroup = [System.Windows.Forms.GroupBox]@{ Text='自動追蹤'; Dock='Fill'; AutoSize=$true; Padding=[System.Windows.Forms.Padding]::new(10); Margin=[System.Windows.Forms.Padding]::new(3,0,3,8) }
-$automationLayout = [System.Windows.Forms.TableLayoutPanel]@{ Dock='Fill'; AutoSize=$true; ColumnCount=1; RowCount=4 }
-[void]$automationLayout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent,100))
-[void]$automationLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
-[void]$automationLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
-[void]$automationLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
-[void]$automationLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
-$automationStatusLabel = [System.Windows.Forms.Label]@{ Text='正在讀取排程狀態…'; AutoSize=$true; Anchor='Left'; Margin=[System.Windows.Forms.Padding]::new(3,3,3,7) }
-$automationControls = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true; WrapContents=$false; Margin=[System.Windows.Forms.Padding]::new(0,0,0,3) }
-$scheduleModeLabel = [System.Windows.Forms.Label]@{ Text='排程模式：'; AutoSize=$true; Margin=[System.Windows.Forms.Padding]::new(3,8,3,3) }
-$scheduleModeBox = [System.Windows.Forms.ComboBox]@{ DropDownStyle='DropDownList'; Width=150; Margin=[System.Windows.Forms.Padding]::new(0,4,12,3) }
-[void]$scheduleModeBox.Items.AddRange(@('固定間隔','每日固定時間','每週指定時間'))
-$scheduleModeBox.SelectedItem='固定間隔'
-$taskApplyButton = [System.Windows.Forms.Button]@{ Text='套用排程'; AutoSize=$true }
-$taskRemoveButton = [System.Windows.Forms.Button]@{ Text='停用自動追蹤'; AutoSize=$true }
-$taskRunNowButton = [System.Windows.Forms.Button]@{ Text='立即執行'; AutoSize=$true }
-$automationControls.Controls.AddRange(@($scheduleModeLabel,$scheduleModeBox,$taskApplyButton,$taskRemoveButton,$taskRunNowButton))
-
-$scheduleSettingsHost = [System.Windows.Forms.FlowLayoutPanel]@{ Dock='Fill'; AutoSize=$true; WrapContents=$false; Margin=[System.Windows.Forms.Padding]::new(0,0,0,5) }
-$intervalSettingsPanel = [System.Windows.Forms.FlowLayoutPanel]@{ AutoSize=$true; WrapContents=$false; Margin=[System.Windows.Forms.Padding]::new(0) }
-$intervalLabel = [System.Windows.Forms.Label]@{ Text='檢查間隔：'; AutoSize=$true; Margin=[System.Windows.Forms.Padding]::new(3,8,3,3) }
-$intervalBox = [System.Windows.Forms.ComboBox]@{ DropDownStyle='DropDownList'; Width=120; Margin=[System.Windows.Forms.Padding]::new(0,4,12,3) }
-[void]$intervalBox.Items.AddRange(@('30 分鐘','60 分鐘','120 分鐘','180 分鐘','360 分鐘','720 分鐘','1440 分鐘'))
-$intervalBox.SelectedItem='60 分鐘'
-$intervalSettingsPanel.Controls.AddRange(@($intervalLabel,$intervalBox))
-
-$dailySettingsPanel = [System.Windows.Forms.FlowLayoutPanel]@{ AutoSize=$true; WrapContents=$false; Margin=[System.Windows.Forms.Padding]::new(0) }
-$dailyTimeLabel = [System.Windows.Forms.Label]@{ Text='執行時間：'; AutoSize=$true; Margin=[System.Windows.Forms.Padding]::new(3,8,3,3) }
-$dailyTimeBox = [System.Windows.Forms.MaskedTextBox]@{ Mask='00:00'; Width=65; Text='2000'; Margin=[System.Windows.Forms.Padding]::new(0,4,3,3) }
-$dailySettingsPanel.Controls.AddRange(@($dailyTimeLabel,$dailyTimeBox))
-
-$weeklySettingsPanel = [System.Windows.Forms.FlowLayoutPanel]@{ AutoSize=$true; WrapContents=$false; Margin=[System.Windows.Forms.Padding]::new(0) }
-$weeklyDaysLabel = [System.Windows.Forms.Label]@{ Text='星期：'; AutoSize=$true; Margin=[System.Windows.Forms.Padding]::new(3,8,3,3) }
-$weekdayDefinitions = @(
-    @{ Text='一'; Day='Monday' }, @{ Text='二'; Day='Tuesday' }, @{ Text='三'; Day='Wednesday' },
-    @{ Text='四'; Day='Thursday' }, @{ Text='五'; Day='Friday' }, @{ Text='六'; Day='Saturday' }, @{ Text='日'; Day='Sunday' }
-)
-$weekdayChecks = [ordered]@{}
-$weeklySettingsPanel.Controls.Add($weeklyDaysLabel)
-foreach($definition in $weekdayDefinitions){$check=[System.Windows.Forms.CheckBox]@{Text=$definition.Text;AutoSize=$true;Margin=[System.Windows.Forms.Padding]::new(2,6,2,3);Tag=$definition.Day};$weekdayChecks[$definition.Day]=$check;$weeklySettingsPanel.Controls.Add($check)}
-$weeklyTimeLabel = [System.Windows.Forms.Label]@{ Text='時間：'; AutoSize=$true; Margin=[System.Windows.Forms.Padding]::new(12,8,3,3) }
-$weeklyTimeBox = [System.Windows.Forms.MaskedTextBox]@{ Mask='00:00'; Width=65; Text='2000'; Margin=[System.Windows.Forms.Padding]::new(0,4,3,3) }
-$weeklySettingsPanel.Controls.AddRange(@($weeklyTimeLabel,$weeklyTimeBox))
-$scheduleSettingsHost.Controls.AddRange(@($intervalSettingsPanel,$dailySettingsPanel,$weeklySettingsPanel))
-
-$automationHint = [System.Windows.Forms.Label]@{ Text="「啟用播放清單」決定 Monitor 執行時是否檢查該清單；「自動追蹤」決定 Windows 是否定時啟動 Monitor。"; AutoSize=$true; ForeColor=[System.Drawing.Color]::DimGray; Margin=[System.Windows.Forms.Padding]::new(3,0,3,3) }
-$automationLayout.Controls.Add($automationStatusLabel,0,0); $automationLayout.Controls.Add($automationControls,0,1); $automationLayout.Controls.Add($scheduleSettingsHost,0,2); $automationLayout.Controls.Add($automationHint,0,3)
-$automationGroup.Controls.Add($automationLayout); $trackerPanel.Controls.Add($automationGroup,0,2)
-
-$trackerLogGroup = [System.Windows.Forms.GroupBox]@{ Text='Tracker / Monitor 執行紀錄'; Dock='Fill'; Padding=[System.Windows.Forms.Padding]::new(8) }
-$trackerLog = [System.Windows.Forms.TextBox]@{ Dock='Fill'; Multiline=$true; ScrollBars='Vertical'; ReadOnly=$true; BackColor=[System.Drawing.Color]::FromArgb(28,31,35); ForeColor=[System.Drawing.Color]::Gainsboro; Font=[System.Drawing.Font]::new('Consolas',9) }
-$trackerLogGroup.Controls.Add($trackerLog); $trackerPanel.Controls.Add($trackerLogGroup,0,3)
-
 function Format-TrackerDate([object]$Value) {
     if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { return '—' }
     try { return ([datetime]::Parse([string]$Value).ToLocalTime().ToString('yyyy-MM-dd HH:mm')) } catch { return [string]$Value }
@@ -2261,25 +2094,28 @@ function Get-TrackerArchiveCount([string]$PlaylistId) {
 
 function Refresh-TrackedPlaylistGrid {
     if (-not $trackerGrid) { return }
+    $selected = Get-SelectedTrackerPath
+    $selectedRow = $null
     $trackerGrid.Rows.Clear()
     foreach ($item in @(Get-TrackedPlaylistConfigurations)) {
         if ($item.Configuration) {
             $c = $item.Configuration
             $rowIndex = $trackerGrid.Rows.Add(
                 [string]$c.playlist_title,
-                $(if ([bool]$c.enabled) { '是' } else { '否' }),
-                [string]$c.auth_mode,
+                $(if ([bool]$c.enabled) { '已啟用' } else { '已停用' }),
                 (Format-TrackerDate $c.last_checked_at),
-                (Format-TrackerDate $c.last_success_at),
-                [string]$c.output_folder,
                 (Get-TrackerArchiveCount ([string]$c.playlist_id))
             )
             $trackerGrid.Rows[$rowIndex].Tag = $item.Path
+            $trackerGrid.Rows[$rowIndex].Cells[0].Tag = $c
         } else {
-            $rowIndex = $trackerGrid.Rows.Add([System.IO.Path]::GetFileName($item.Path),'錯誤','—','—','—',$item.Error,'—')
-            $trackerGrid.Rows[$rowIndex].DefaultCellStyle.ForeColor = [System.Drawing.Color]::Firebrick
+            $rowIndex = $trackerGrid.Rows.Add([IO.Path]::GetFileName($item.Path),'設定錯誤','—','—')
+            $trackerGrid.Rows[$rowIndex].Cells[0].Tag = $item.Error
         }
+        if ($item.Path -eq $selected) { $selectedRow=$trackerGrid.Rows[$rowIndex] }
     }
+    if ($selectedRow) { $trackerGrid.CurrentCell=$selectedRow.Cells[0] }
+    Update-TrackerSelectionDetails
 }
 
 function Get-SelectedTrackerPath {
@@ -2287,45 +2123,125 @@ function Get-SelectedTrackerPath {
     return [string]$trackerGrid.SelectedRows[0].Tag
 }
 
+function Update-TrackerSelectionDetails {
+    $item = if ($trackerGrid.SelectedRows.Count) { $trackerGrid.SelectedRows[0].Cells[0].Tag }
+    $actionable = $item -and $item -isnot [string]
+    foreach ($button in $trackEditButton,$trackToggleButton,$trackRemoveButton) { $button.Enabled=[bool]$actionable }
+    $trackSelectedButton.Enabled=[bool]($actionable -and $startButton.Enabled -and -not $Script:TrackerBatchActive)
+    if ($actionable) {
+        $trackToggleButton.Text=if ($item.enabled) { '停用' } else { '啟用' }
+        $trackerDetails.Lines = @(
+            "認證：$(Get-DownloaderAuthLabel $item.auth_mode)    上次成功：$(Format-TrackerDate $item.last_success_at)"
+            "輸出資料夾：$($item.output_folder)"
+            "網址：$($item.playlist_url)"
+        )
+    } else {
+        $trackToggleButton.Text='啟用／停用'
+        $trackerDetails.Text=if ($item) { [string]$item } else { '選取清單以查看詳細資料。' }
+    }
+}
+
 function Show-TrackerUrlDialog {
-    $dialog=[System.Windows.Forms.Form]@{Text='加入播放清單';Size=[System.Drawing.Size]::new(640,205);StartPosition='CenterParent';FormBorderStyle='FixedDialog';MaximizeBox=$false;MinimizeBox=$false;ShowInTaskbar=$false}
-    $label=[System.Windows.Forms.Label]@{Text='YouTube 播放清單網址';AutoSize=$true;Location=[System.Drawing.Point]::new(18,18)}
-    $box=[System.Windows.Forms.TextBox]@{Location=[System.Drawing.Point]::new(20,48);Width=585}
-    $hint=[System.Windows.Forms.Label]@{Text='登入、品質與輸出設定會沿用「下載」Tab 目前的選項。';AutoSize=$true;ForeColor=[System.Drawing.Color]::DimGray;Location=[System.Drawing.Point]::new(20,82)}
-    $ok=[System.Windows.Forms.Button]@{Text='下一步';DialogResult='OK';Location=[System.Drawing.Point]::new(435,118);Size=[System.Drawing.Size]::new(80,30)}
-    $cancel=[System.Windows.Forms.Button]@{Text='取消';DialogResult='Cancel';Location=[System.Drawing.Point]::new(525,118);Size=[System.Drawing.Size]::new(80,30)}
-    $dialog.Controls.AddRange(@($label,$box,$hint,$ok,$cancel));$dialog.AcceptButton=$ok;$dialog.CancelButton=$cancel
-    try { if($dialog.ShowDialog($form)-ne 'OK'){return ''};return $box.Text.Trim() } finally { $dialog.Dispose() }
+    $dialog=[Windows.Forms.Form]@{
+        Text='新增播放清單'; ClientSize=[Drawing.Size]::new(560,188); StartPosition='CenterParent'
+        Font=$form.Font; AutoScaleMode='Font'; FormBorderStyle='FixedDialog'; MaximizeBox=$false; MinimizeBox=$false; ShowInTaskbar=$false
+    }
+    try {
+        $layout=New-DownloaderTable 1 14
+        $dialog.Controls.Add($layout)
+        Add-DownloaderRow $layout (New-DownloaderLabel 'YouTube 播放清單網址' 'section')
+        $box=[Windows.Forms.TextBox]@{ Dock='Top'; AccessibleName='YouTube 播放清單網址' }
+        Add-DownloaderRow $layout $box
+        Add-DownloaderRow $layout (New-DownloaderLabel '沿用「下載音訊」的登入、音質與輸出資料夾。' 'muted')
+        Add-DownloaderRow $layout ([Windows.Forms.Panel]::new()) 100
+        $ok=New-DownloaderButton '下一步' 'primary'; $ok.DialogResult='OK'
+        $cancel=New-DownloaderButton '取消'; $cancel.DialogResult='Cancel'
+        Add-DownloaderRow $layout (New-DownloaderActions @($ok,$cancel))
+        $dialog.AcceptButton=$ok
+        $dialog.CancelButton=$cancel
+        Set-DownloaderWindowTheme $dialog
+        if ($dialog.ShowDialog($form) -ne 'OK') { return '' }
+        return $box.Text.Trim()
+    } finally { $dialog.Dispose() }
 }
 
 function Show-TrackerEditDialog([string]$ConfigPath) {
-    $c = Read-TrackedPlaylistConfiguration $ConfigPath
-    $dialog=[System.Windows.Forms.Form]@{Text='編輯追蹤播放清單';Size=[System.Drawing.Size]::new(700,490);StartPosition='CenterParent';FormBorderStyle='FixedDialog';MaximizeBox=$false;MinimizeBox=$false;ShowInTaskbar=$false}
-    $layout=[System.Windows.Forms.TableLayoutPanel]@{Dock='Fill';Padding=[System.Windows.Forms.Padding]::new(16);ColumnCount=2;RowCount=9}
-    [void]$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Absolute',125));[void]$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent',100))
-    1..8|ForEach-Object{[void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize'))};[void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new('Percent',100))
-    $labels=@('播放清單名稱','播放清單網址','輸出資料夾','Auth Mode','Cookie 檔案','Browser','品質模式','音訊格式 / 品質')
-    for($i=0;$i-lt $labels.Count;$i++){ $l=[System.Windows.Forms.Label]@{Text=$labels[$i];AutoSize=$true;Anchor='Left';Margin=[System.Windows.Forms.Padding]::new(3,9,8,9)};$layout.Controls.Add($l,0,$i) }
-    $title=[System.Windows.Forms.TextBox]@{Dock='Fill';Text=[string]$c.playlist_title};$layout.Controls.Add($title,1,0)
-    $url=[System.Windows.Forms.TextBox]@{Dock='Fill';Text=[string]$c.playlist_url;ReadOnly=$true;BackColor=[System.Drawing.SystemColors]::Control};$layout.Controls.Add($url,1,1)
-    $folderLineEdit=[System.Windows.Forms.FlowLayoutPanel]@{Dock='Fill';AutoSize=$true;WrapContents=$false};$folder=[System.Windows.Forms.TextBox]@{Width=450;Text=[string]$c.output_folder};$folderBrowse=[System.Windows.Forms.Button]@{Text='選擇…';AutoSize=$true};$folderBrowse.Add_Click({$d=[System.Windows.Forms.FolderBrowserDialog]::new();$d.SelectedPath=$folder.Text;if($d.ShowDialog() -eq 'OK'){$folder.Text=$d.SelectedPath}});$folderLineEdit.Controls.AddRange(@($folder,$folderBrowse));$layout.Controls.Add($folderLineEdit,1,2)
-    $auth=[System.Windows.Forms.ComboBox]@{DropDownStyle='DropDownList';Width=180};[void]$auth.Items.AddRange(@('None','CookieFile','CookieBridge','Browser'));$auth.SelectedItem=[string]$c.auth_mode;$layout.Controls.Add($auth,1,3)
-    $cookie=[System.Windows.Forms.TextBox]@{Dock='Fill';Text=[string]$c.cookie_file_path};$layout.Controls.Add($cookie,1,4)
-    $browser=[System.Windows.Forms.ComboBox]@{DropDownStyle='DropDownList';Width=140};[void]$browser.Items.AddRange(@('chrome','edge','firefox','brave'));if($c.browser){$browser.SelectedItem=([string]$c.browser).ToLowerInvariant()}else{$browser.SelectedIndex=0};$layout.Controls.Add($browser,1,5)
-    $mode=[System.Windows.Forms.ComboBox]@{DropDownStyle='DropDownList';Width=220};[void]$mode.Items.AddRange(@('保留來源最佳品質','重新編碼'));$mode.SelectedItem=[string]$c.quality_mode;$layout.Controls.Add($mode,1,6)
-    $qualityLineEdit=[System.Windows.Forms.FlowLayoutPanel]@{Dock='Fill';AutoSize=$true;WrapContents=$false};$audio=[System.Windows.Forms.ComboBox]@{DropDownStyle='DropDownList';Width=120};[void]$audio.Items.AddRange(@('opus','mp3','m4a','flac','wav'));$audio.SelectedItem=[string]$c.audio_format;$bitrate=[System.Windows.Forms.ComboBox]@{DropDownStyle='DropDownList';Width=130};[void]$bitrate.Items.AddRange(@('0（最佳）','64K','96K','128K','160K','192K','256K','320K'));$bitrate.SelectedItem=[string]$c.transcode_quality;$qualityLineEdit.Controls.AddRange(@($audio,$bitrate));$layout.Controls.Add($qualityLineEdit,1,7)
-    $buttons=[System.Windows.Forms.FlowLayoutPanel]@{Dock='Bottom';AutoSize=$true;FlowDirection='RightToLeft'};$ok=[System.Windows.Forms.Button]@{Text='儲存';DialogResult='OK';AutoSize=$true};$cancel=[System.Windows.Forms.Button]@{Text='取消';DialogResult='Cancel';AutoSize=$true};$buttons.Controls.AddRange(@($cancel,$ok));$layout.Controls.Add($buttons,1,8)
-    $updateEditState={ $cookie.Enabled=$auth.SelectedItem -eq 'CookieFile';$browser.Enabled=$auth.SelectedItem -eq 'Browser';$reencode=$mode.SelectedItem -eq '重新編碼';$audio.Enabled=$reencode;$bitrate.Enabled=$reencode }
-    $auth.Add_SelectedIndexChanged($updateEditState);$mode.Add_SelectedIndexChanged($updateEditState);&$updateEditState
-    $dialog.Controls.Add($layout);$dialog.AcceptButton=$ok;$dialog.CancelButton=$cancel
+    $c=Read-TrackedPlaylistConfiguration $ConfigPath
+    $dialog=[Windows.Forms.Form]@{
+        Text='編輯播放清單'; ClientSize=[Drawing.Size]::new(650,490); MinimumSize=[Drawing.Size]::new(540,470)
+        StartPosition='CenterParent'; Font=$form.Font; AutoScaleMode='Font'; MinimizeBox=$false; ShowInTaskbar=$false
+    }
     try {
+        $layout=New-DownloaderTable 1 14
+        $dialog.Controls.Add($layout)
+        Add-DownloaderRow $layout (New-DownloaderLabel '編輯播放清單' 'section')
+        $scroller=[Windows.Forms.Panel]@{ Dock='Fill'; AutoScroll=$true }
+        Add-DownloaderRow $layout $scroller 100
+        $fields=New-DownloaderTable
+        $fields.Dock='Top'; $fields.AutoSize=$true
+        $scroller.Controls.Add($fields)
+        $title=[Windows.Forms.TextBox]@{ Dock='Top'; Text=[string]$c.playlist_title; AccessibleName='播放清單名稱' }
+        $url=[Windows.Forms.TextBox]@{ Dock='Top'; Text=[string]$c.playlist_url; ReadOnly=$true; AccessibleName='播放清單網址' }
+        $folder=[Windows.Forms.TextBox]@{ Dock='Top'; Text=[string]$c.output_folder; AccessibleName='輸出資料夾' }
+        foreach ($pair in @(@('播放清單名稱',$title),@('播放清單網址',$url),@('輸出資料夾',$folder))) {
+            Add-DownloaderRow $fields (New-DownloaderLabel $pair[0])
+            Add-DownloaderRow $fields $pair[1]
+        }
+        $folderPick=New-DownloaderButton '選擇資料夾…'
+        Add-DownloaderRow $fields (New-DownloaderActions @($folderPick))
+        $folderPick.Add_Click({
+            $picker=[Windows.Forms.FolderBrowserDialog]@{ SelectedPath=$folder.Text }
+            try { if ($picker.ShowDialog($dialog) -eq 'OK') { $folder.Text=$picker.SelectedPath } }
+            finally { $picker.Dispose() }
+        })
+        $authModes=@('None','CookieFile','CookieBridge','Browser')
+        $auth=New-DownloaderChoice @($authModes | ForEach-Object { Get-DownloaderAuthLabel $_ }) 220 ([array]::IndexOf($authModes,[string]$c.auth_mode))
+        $auth.AccessibleName='認證方式'
+        Add-DownloaderRow $fields (New-DownloaderLabel '認證方式')
+        Add-DownloaderRow $fields $auth
+        $cookieGroup=New-DownloaderTable
+        $cookieGroup.AutoSize=$true
+        $cookie=[Windows.Forms.TextBox]@{ Dock='Top'; Text=[string]$c.cookie_file_path; AccessibleName='Cookie 檔案路徑' }
+        Add-DownloaderRow $cookieGroup (New-DownloaderLabel 'Cookie 檔案路徑')
+        Add-DownloaderRow $cookieGroup $cookie
+        Add-DownloaderRow $fields $cookieGroup
+        $browser=New-DownloaderChoice @('chrome','edge','firefox','brave') 140
+        $browser.AccessibleName='瀏覽器'
+        if ($c.browser) { $browser.SelectedItem=([string]$c.browser).ToLowerInvariant() }
+        $browserGroup=New-DownloaderActions @((New-DownloaderLabel '瀏覽器'),$browser)
+        Add-DownloaderRow $fields $browserGroup
+        $mode=New-DownloaderChoice @('保留來源最佳品質','重新編碼') 220
+        $mode.SelectedItem=[string]$c.quality_mode
+        $mode.AccessibleName='音質模式'
+        Add-DownloaderRow $fields (New-DownloaderLabel '音質模式')
+        Add-DownloaderRow $fields $mode
+        $audio=New-DownloaderChoice @('opus','mp3','m4a','flac','wav') 115
+        $bitrate=New-DownloaderChoice @('0（最佳）','64K','96K','128K','160K','192K','256K','320K') 130
+        $audio.AccessibleName='音訊格式'; $bitrate.AccessibleName='轉碼品質'
+        $audio.SelectedItem=[string]$c.audio_format; $bitrate.SelectedItem=[string]$c.transcode_quality
+        $transcode=New-DownloaderActions @((New-DownloaderLabel '格式'),$audio,(New-DownloaderLabel '品質'),$bitrate)
+        Add-DownloaderRow $fields $transcode
+        $ok=New-DownloaderButton '儲存' 'primary'; $ok.DialogResult='OK'
+        $cancel=New-DownloaderButton '取消'; $cancel.DialogResult='Cancel'
+        Add-DownloaderRow $layout (New-DownloaderActions @($ok,$cancel))
+        $updateEditState={
+            $cookieGroup.Visible=$auth.SelectedIndex -eq 1
+            $browserGroup.Visible=$auth.SelectedIndex -eq 3
+            $transcode.Visible=$mode.SelectedItem -eq '重新編碼'
+        }
+        $auth.Add_SelectedIndexChanged($updateEditState)
+        $mode.Add_SelectedIndexChanged($updateEditState)
+        & $updateEditState
+        $dialog.AcceptButton=$ok
+        $dialog.CancelButton=$cancel
+        Set-DownloaderWindowTheme $dialog
         if($dialog.ShowDialog($form)-ne 'OK'){return $false}
         if([string]::IsNullOrWhiteSpace($title.Text)-or[string]::IsNullOrWhiteSpace($url.Text)-or[string]::IsNullOrWhiteSpace($folder.Text)){throw '名稱、網址與輸出資料夾不可為空白。'}
         $trackerLease = Enter-TrackedPlaylistStorage
         try {
             $current = Read-TrackedPlaylistConfiguration $ConfigPath
             if ($current.created_at -ne $c.created_at) { throw '追蹤設定已被替換，請重新開啟編輯視窗。' }
-            $current.playlist_title=$title.Text.Trim();$current.playlist_url=$url.Text.Trim();$current.output_folder=$folder.Text.Trim();$current.auth_mode=[string]$auth.SelectedItem
+            $current.playlist_title=$title.Text.Trim();$current.playlist_url=$url.Text.Trim();$current.output_folder=$folder.Text.Trim();$current.auth_mode=if($auth.SelectedIndex-ge 0){$authModes[$auth.SelectedIndex]}else{[string]$current.auth_mode}
             $current.cookie_file_path=$(if($current.auth_mode-eq'CookieFile'){$cookie.Text.Trim()}else{''});$current.browser=$(if($current.auth_mode-eq'Browser'){[string]$browser.SelectedItem}else{''})
             $current.quality_mode=[string]$mode.SelectedItem;$current.audio_format=[string]$audio.SelectedItem;$current.transcode_quality=[string]$bitrate.SelectedItem
             Save-TrackedPlaylistConfiguration $current $ConfigPath $trackerLease
@@ -2338,6 +2254,7 @@ function Update-ScheduleModeControls {
     $intervalSettingsPanel.Visible=$scheduleModeBox.SelectedItem-eq'固定間隔'
     $dailySettingsPanel.Visible=$scheduleModeBox.SelectedItem-eq'每日固定時間'
     $weeklySettingsPanel.Visible=$scheduleModeBox.SelectedItem-eq'每週指定時間'
+    Update-ScheduleDraftStatus
 }
 
 function Test-ScheduleTimeInput([string]$Value) {
@@ -2349,9 +2266,20 @@ function Get-SelectedScheduleDays {
     return @($weekdayChecks.Keys|Where-Object{$weekdayChecks[$_].Checked})
 }
 
-function Refresh-AutomationStatus {
+function Update-ScheduleDraftStatus {
+    $draft = switch ($scheduleModeBox.SelectedItem) {
+        '固定間隔' { "Interval/$($intervalBox.SelectedItem -replace '\D','')" }
+        '每日固定時間' { "Daily/$($dailyTimeBox.Text)" }
+        '每週指定時間' { "Weekly/$($weeklyTimeBox.Text)/$(@(Get-SelectedScheduleDays | Sort-Object) -join ',')" }
+    }
+    $scheduleDraftLabel.Text = if ($Script:AppliedSchedule -and $draft -eq $Script:AppliedSchedule) { '與目前排程相同' }
+    else { '設定尚未套用' }
+}
+
+function Refresh-AutomationStatus([switch]$AdoptDraft) {
     $taskScript=Join-Path $AppRoot 'PlaylistMonitorTask.ps1';$shell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    if(-not(Test-Path -LiteralPath $taskScript -PathType Leaf)){$automationStatusLabel.Text='Task 管理工具不存在';return}
+    $Script:AppliedSchedule=$null
+    if(-not(Test-Path -LiteralPath $taskScript -PathType Leaf)){$automationStatusLabel.Text='找不到排程管理工具';Update-ScheduleDraftStatus;return}
     try {
         $result=Invoke-CapturedProcess $shell @('-NoProfile','-ExecutionPolicy','Bypass','-File',$taskScript,'-Status')
         $values=@{};foreach($line in $result.Stdout){if($line-match '^([^:]+):\s*(.*)$'){$values[$matches[1].Trim()]=$matches[2].Trim()}}
@@ -2361,20 +2289,32 @@ function Refresh-AutomationStatus {
         if($installed-eq'Yes'){
             switch($mode){
                 'Interval'{
-                    $modeText='固定間隔';$scheduleModeBox.SelectedItem='固定間隔';$interval=[string]$values['Schedule Interval Minutes']
-                    if($intervalBox.Items.Contains("$interval 分鐘")){$intervalBox.SelectedItem="$interval 分鐘"}
+                    $modeText='固定間隔';$interval=[string]$values['Schedule Interval Minutes']
+                    $Script:AppliedSchedule="Interval/$interval"
+                    if ($AdoptDraft) {
+                        $scheduleModeBox.SelectedItem=$modeText
+                        if($intervalBox.Items.Contains("$interval 分鐘")){$intervalBox.SelectedItem="$interval 分鐘"}
+                    }
                     $scheduleText="每 $interval 分鐘"
                 }
                 'Daily'{
-                    $modeText='每日固定時間';$scheduleModeBox.SelectedItem='每日固定時間';$time=[string]$values['Schedule Time']
-                    if($time-match'^\d{2}:\d{2}$'){$dailyTimeBox.Text=$time.Replace(':','')};$scheduleText="每天 $time"
+                    $modeText='每日固定時間';$time=[string]$values['Schedule Time']
+                    $Script:AppliedSchedule="Daily/$time"
+                    if ($AdoptDraft) {
+                        $scheduleModeBox.SelectedItem=$modeText
+                        if($time-match'^\d{2}:\d{2}$'){$dailyTimeBox.Text=$time.Replace(':','')}
+                    }
+                    $scheduleText="每天 $time"
                 }
                 'Weekly'{
-                    $modeText='每週指定時間';$scheduleModeBox.SelectedItem='每週指定時間';$time=[string]$values['Schedule Time']
-                    if($time-match'^\d{2}:\d{2}$'){$weeklyTimeBox.Text=$time.Replace(':','')}
-                    foreach($key in $weekdayChecks.Keys){$weekdayChecks[$key].Checked=$false}
+                    $modeText='每週指定時間';$time=[string]$values['Schedule Time']
                     $selectedDays=@(([string]$values['Schedule Days'])-split','|Where-Object{-not[string]::IsNullOrWhiteSpace($_)})
-                    foreach($day in $selectedDays){$name=$day.Trim();if($weekdayChecks.Contains($name)){$weekdayChecks[$name].Checked=$true}}
+                    $Script:AppliedSchedule="Weekly/$time/$(@($selectedDays | ForEach-Object { $_.Trim() } | Sort-Object) -join ',')"
+                    if ($AdoptDraft) {
+                        $scheduleModeBox.SelectedItem=$modeText
+                        if($time-match'^\d{2}:\d{2}$'){$weeklyTimeBox.Text=$time.Replace(':','')}
+                        foreach($key in $weekdayChecks.Keys){$weekdayChecks[$key].Checked=$key -in @($selectedDays | ForEach-Object { $_.Trim() })}
+                    }
                     $dayNames=@($selectedDays|ForEach-Object{switch($_.Trim()){'Monday'{'一'}'Tuesday'{'二'}'Wednesday'{'三'}'Thursday'{'四'}'Friday'{'五'}'Saturday'{'六'}'Sunday'{'日'}}})
                     $scheduleText="每週 $($dayNames-join'、') $time"
                 }
@@ -2386,6 +2326,7 @@ function Refresh-AutomationStatus {
         $lastResultText=if($lastResult-eq'0'){'成功'}elseif($lastResult-eq'267009'){'執行中'}elseif($lastResult-in@('N/A','Never run','')){'尚未執行'}else{"失敗（代碼 $lastResult）"}
         $automationStatusLabel.Text="自動追蹤：$autoState`r`n排程模式：$modeText    排程：$scheduleText`r`n上次執行：$($values['Last Run'])    上次結果：$lastResultText`r`n下次執行：$($values['Next Run'])"
     } catch {$automationStatusLabel.Text="無法讀取排程狀態：$($_.Exception.Message)"}
+    Update-ScheduleDraftStatus
 }
 
 function Invoke-PlaylistMonitorTaskCommand {
@@ -2430,14 +2371,54 @@ $downloadTimer.Interval = 100
 $downloadTimer.Add_Tick({
     if ($Script:DownloadTimerBusy) { return }
     $Script:DownloadTimerBusy = $true
-    try { Update-DownloadSession }
+    try {
+        $context = $Script:DownloadContext
+        $process = $Script:ActiveProcess
+        Update-DownloadSession
+        if ($context -and -not $Script:DownloadContext) {
+            $failed = [bool]($context.ProviderFailure -or $context.Statistics.JobFailureCategory -or $process.ExitCode -ne 0)
+            $projection = Get-DownloadJobProjection $context.Statistics $Script:DownloadCancelled $failed
+            $caption = switch ($projection.status) {
+                'completed' {'下載工作已完成'}
+                'cancelled' {'下載工作已結束'}
+                default {'下載工作有錯誤'}
+            }
+            Update-DownloadGuiStatus $context.Statistics $caption
+            Update-TrackerSelectionDetails
+        } elseif ($Script:DownloadContext) { Update-DownloadGuiStatus $Script:DownloadContext.Statistics }
+    }
     finally { $Script:DownloadTimerBusy = $false }
 })
 $probeButton.Add_Click({ $Script:GuiLogChannel='Download'; Check-Formats })
-$startButton.Add_Click({ $Script:GuiLogChannel='Download'; Start-Download })
-$cancelButton.Add_Click({ Show-DownloadControlDialog })
+$startButton.Add_Click({
+    $Script:GuiLogChannel='Download'
+    Start-Download
+    if ($Script:DownloadContext) { Update-DownloadGuiStatus $Script:DownloadContext.Statistics }
+    else { Update-DownloadGuiStatus }
+})
+$cancelButton.Add_Click({
+    if ($Script:DownloadState -ne 'Running') { return }
+    if (-not (Suspend-DownloadProcess)) {
+        $endButton.PerformClick()
+        return
+    }
+    Update-DownloadGuiStatus $Script:DownloadContext.Statistics
+})
+$resumeButton.Add_Click({
+    if (-not (Resume-DownloadProcess)) { return }
+    Update-DownloadGuiStatus $Script:DownloadContext.Statistics
+})
+$endButton.Add_Click({
+    $context=$Script:DownloadContext
+    if (-not $context -or $Script:DownloadState -notin @('Running','Paused')) { return }
+    if ((Show-DownloaderConfirmation $form '結束目前工作' '要結束目前下載工作嗎？已完成的項目會保留。' '結束下載' 'danger') -and
+        [object]::ReferenceEquals($context,$Script:DownloadContext)) {
+        Stop-DownloadProcessTree
+        Update-DownloadGuiStatus $Script:DownloadContext.Statistics
+    }
+})
 $openButton.Add_Click({ New-Item -ItemType Directory -Force -Path $folderBox.Text | Out-Null; Start-Process explorer.exe $folderBox.Text })
-Initialize-MusicRenamerFolderHandoff
+Initialize-MusicRenamerFolderHandoff $renamerFolderButton $renamerFolderStatus
 . (Join-Path $AppRoot 'YtDlpVersionTasks.ps1')
 . (Join-Path $AppRoot 'YtDlpVersionGui.ps1')
 Initialize-YtDlpVersionGui $form
@@ -2484,24 +2465,32 @@ $trackRemoveButton.Add_Click({
 })
 $trackSelectedButton.Add_Click({$path=Get-SelectedTrackerPath;if(-not $path){[System.Windows.Forms.MessageBox]::Show('請先選擇一個播放清單。','播放清單追蹤','OK','Information')|Out-Null;return};$Script:GuiLogChannel='Tracker';$trackSelectedButton.Enabled=$false;Start-TrackedPlaylistBatch @($path);if(-not $Script:TrackerBatchActive){$trackSelectedButton.Enabled=$true}})
 $trackCheckButton.Add_Click({$Script:GuiLogChannel='Tracker';$trackSelectedButton.Enabled=$false;Start-TrackedPlaylistBatch;if(-not $Script:TrackerBatchActive){$trackSelectedButton.Enabled=$true}})
-$trackExportButton.Add_Click({
+$exportClick = {
     . (Join-Path $AppRoot 'PlaylistTrackerBackup.ps1')
     . (Join-Path $AppRoot 'PlaylistTrackerBackupGui.ps1')
     Show-TrackerBackupExport $form
-})
-$trackImportButton.Add_Click({
+}
+$importClick = {
     . (Join-Path $AppRoot 'PlaylistTrackerBackup.ps1')
     . (Join-Path $AppRoot 'PlaylistTrackerBackupGui.ps1')
     Show-TrackerBackupImport $form
-})
+}
+$maintenanceExport.Add_Click($exportClick)
+$maintenanceImport.Add_Click($importClick)
 $scheduleModeBox.Add_SelectedIndexChanged({Update-ScheduleModeControls})
+$intervalBox.Add_SelectedIndexChanged({Update-ScheduleDraftStatus})
+$dailyTimeBox.Add_TextChanged({Update-ScheduleDraftStatus})
+$weeklyTimeBox.Add_TextChanged({Update-ScheduleDraftStatus})
+foreach ($weekday in $weekdayChecks.Values) { $weekday.Add_CheckedChanged({Update-ScheduleDraftStatus}) }
 $taskApplyButton.Add_Click({Apply-ScheduleFromGui})
 $taskRemoveButton.Add_Click({Invoke-PlaylistMonitorTaskCommand '-Remove'})
 $taskRunNowButton.Add_Click({Invoke-PlaylistMonitorTaskCommand '-RunNow'})
-$tabControl.Add_SelectedIndexChanged({if($tabControl.SelectedTab-eq$trackerTab){Refresh-TrackedPlaylistGrid;Refresh-AutomationStatus}})
+$trackerGrid.Add_SelectionChanged({ Update-TrackerSelectionDetails })
+$taskRefreshButton.Add_Click({ Refresh-AutomationStatus })
 
 Write-Log '就緒。保留來源最佳品質時，依序優先使用 774 → 141 → 251；只有「重新編碼」模式才會套用音訊格式與轉碼品質設定。'
 Update-ScheduleModeControls
 Refresh-TrackedPlaylistGrid
-Refresh-AutomationStatus
+Refresh-AutomationStatus -AdoptDraft
+Update-DownloadGuiStatus
 if ($env:YAD_TEST_NO_SHOW -ne '1') { [void]$form.ShowDialog() }

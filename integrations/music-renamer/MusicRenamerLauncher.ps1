@@ -85,6 +85,7 @@ function Select-MusicRenamerGuiCheckout {
 
 function Show-MusicRenamerGuiNotice([string]$Text) {
     $renamerFolderStatus.Text=$Text
+    $renamerFolderStatus.Visible=$true
     # This is a separate GUI handoff diagnostic, never a rename/download event.
     Write-Log ('[Renamer GUI] '+$Text)
 }
@@ -137,17 +138,11 @@ function Invoke-MusicRenamerFolderHandoff {
     }
 }
 
-function Initialize-MusicRenamerFolderHandoff {
+function Initialize-MusicRenamerFolderHandoff($Button, $Status) {
     $Script:RenamerGuiSession=New-MusicRenamerGuiSession
     $Script:RenamerGuiControlsBlocked=$false
-    $script:renamerFolderButton=[System.Windows.Forms.Button]@{
-        Text='使用 Music Renamer 整理目前資料夾'; AutoSize=$true }
-    $script:renamerFolderStatus=[System.Windows.Forms.Label]@{
-        Text='只交接目前輸入框的資料夾，不推定最近下載位置。首次需選擇受信任的 Renamer checkout（需已安裝 GUI 的 .venv）；不自動掃描或改名。'
-        AutoSize=$true; MaximumSize=[System.Drawing.Size]::new(700,0) }
-    $buttonLine.Controls.Add($renamerFolderButton)
-    $buttonLine.SetFlowBreak($renamerFolderButton,$true)
-    $buttonLine.Controls.Add($renamerFolderStatus)
+    $script:renamerFolderButton=$Button
+    $script:renamerFolderStatus=$Status
     $renamerFolderButton.Add_Click({ Invoke-MusicRenamerFolderHandoff })
     $script:renamerGuiTimer=[System.Windows.Forms.Timer]::new()
     $renamerGuiTimer.Interval=150
