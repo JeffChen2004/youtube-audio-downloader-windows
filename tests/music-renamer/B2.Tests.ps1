@@ -37,6 +37,7 @@ function Write-Utf8([string]$Path,[string]$Text) {
 }
 $session=New-MusicRenamerGuiSession
 Assert (-not ([AppDomain]::CurrentDomain.GetAssemblies().GetName().Name -contains 'System.Windows.Forms')) 'helper has no WinForms load side effect'
+Assert ($session.Mode -eq 'Exe' -and $session.Path -eq '' -and $session.SettingsError -eq '') 'first run defaults to recommended EXE mode without guessing a path'
 foreach ($state in @('Idle','Running','Paused','Stopping')) {
     Assert ((Test-MusicRenamerGuiAdmission $session $state $null $false 0) -eq ($state -eq 'Idle')) "admission state $state"
 }
@@ -65,6 +66,22 @@ Assert ($errors.Count -eq 0) 'Downloader parser'
 $encoder=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'ConvertTo-ProcessArgument'},$true)
 . ([scriptblock]::Create($encoder.Extent.Text))
 Reject {Assert-MusicRenamerGuiPath 'C:\invalid"folder'} 'literal double quote is not a valid Windows folder'
+
+$portable=Join-Path $EvidenceRoot 'portable fixture'
+[void][IO.Directory]::CreateDirectory($portable)
+$fakeExe=Join-Path $portable 'MusicRenamer.exe'
+Copy-Item -LiteralPath (Join-Path ([Environment]::SystemDirectory) 'where.exe') -Destination $fakeExe
+Assert ((Resolve-MusicRenamerExecutable $fakeExe) -ceq $fakeExe) 'explicit MusicRenamer.exe accepted'
+Reject {Resolve-MusicRenamerExecutable (Join-Path $portable 'Other.exe')} 'unknown executable name rejected'
+Reject {Resolve-MusicRenamerExecutable (Join-Path $EvidenceRoot 'missing\MusicRenamer.exe')} 'missing executable rejected'
+Save-MusicRenamerLauncherSettings Exe $fakeExe
+$saved=Read-MusicRenamerLauncherSettings
+Assert ($saved.Mode -eq 'Exe' -and $saved.Path -ceq $fakeExe) 'EXE mode and path persist in isolated APPDATA'
+$session.Child=Start-MusicRenamerExeProcess $fakeExe $folder
+$exeInfo=$session.Child.Process.StartInfo
+Assert ($exeInfo.FileName -ceq $fakeExe -and -not $exeInfo.UseShellExecute -and $exeInfo.WorkingDirectory -ceq $portable) 'EXE launches directly without shell or discovery'
+Assert ($exeInfo.Arguments -ceq ('--folder '+(ConvertTo-ProcessArgument $folder))) 'EXE uses Windows-safe folder argument quoting'
+[void](Await-Child $session)
 
 $checkout=Join-Path $EvidenceRoot 'fixture checkout 中文'
 $project=Join-Path $checkout 'src/music_renamer_gui'
@@ -145,18 +162,28 @@ foreach ($name in @('Start-Download','Start-TrackedPlaylistBatch')) {
 }
 $handoffButton=[System.Windows.Forms.Button]@{Text='Music Renamer';AutoSize=$true}
 $handoffStatus=[System.Windows.Forms.Label]@{AutoSize=$true}
-$buttonLine.Controls.AddRange(@($handoffButton,$handoffStatus))
-Initialize-MusicRenamerFolderHandoff $handoffButton $handoffStatus
+$settingsButton=[System.Windows.Forms.Button]@{Text='Settings';AutoSize=$true}
+$settingsStatus=[System.Windows.Forms.Label]@{AutoSize=$true}
+$buttonLine.Controls.AddRange(@($handoffButton,$handoffStatus,$settingsButton,$settingsStatus))
+[IO.File]::Delete((Get-MusicRenamerLauncherSettingsPath))
+Initialize-MusicRenamerFolderHandoff $handoffButton $handoffStatus $settingsButton $settingsStatus
 $form.Show()
-function Select-MusicRenamerGuiCheckout { return $script:selection }
-$script:selection=$null
+$productionSettingsDialog=${function:Show-MusicRenamerSettingsDialog}
+function Show-MusicRenamerSettingsDialog { return $false }
 $before=@(Get-ChildItem -LiteralPath $EvidenceRoot -Recurse).Count
 Invoke-MusicRenamerFolderHandoff
-Assert ($null -eq $Script:RenamerGuiSession.Child -and $Script:RenamerGuiSession.Checkout -eq '' -and -not $Script:RenamerGuiSession.Pending) 'selection cancel has no session effect'
+Assert ($null -eq $Script:RenamerGuiSession.Child -and $Script:RenamerGuiSession.Path -eq '' -and -not $Script:RenamerGuiSession.Pending -and $handoffStatus.Text.Contains('已取消設定')) 'first-run settings cancellation has no session effect'
 Assert (@(Get-ChildItem -LiteralPath $EvidenceRoot -Recurse).Count -eq $before) 'selection cancel has no file effects'
-$script:selection=$file
+Set-Item Function:Show-MusicRenamerSettingsDialog $productionSettingsDialog
+Save-MusicRenamerLauncherSettings Source $checkout
+$Script:RenamerGuiSession=New-MusicRenamerGuiSession
+Assert ($Script:RenamerGuiSession.Mode -eq 'Source' -and $Script:RenamerGuiSession.Path -ceq $checkout) 'Source checkout mode persists and reloads'
+$Script:RenamerGuiSession.Mode='Exe';$Script:RenamerGuiSession.Path=Join-Path $EvidenceRoot 'gone\MusicRenamer.exe'
+function Show-MusicRenamerSettingsDialog { return $false }
 Invoke-MusicRenamerFolderHandoff
-Assert ($null -eq $Script:RenamerGuiSession.Child -and $renamerFolderStatus.Text.Contains('啟動失敗')) 'invalid selection reports startup failure'
+Assert ($null -eq $Script:RenamerGuiSession.Child -and $settingsStatus.Text.Contains('設定路徑已失效')) 'missing persisted path is explicit and does not launch'
+Set-Item Function:Show-MusicRenamerSettingsDialog $productionSettingsDialog
+$Script:RenamerGuiSession.Mode='Source';$Script:RenamerGuiSession.Path=$checkout
 foreach ($state in @('Running','Paused','Stopping')) {
     $Script:DownloadState=$state
     Update-MusicRenamerGuiControls
@@ -179,22 +206,22 @@ $folderBox.Text='.'
 Invoke-MusicRenamerFolderHandoff
 Assert ($null -eq $Script:RenamerGuiSession.Child -and $folderBox.Text -eq '.') 'click rejects relative folder without changing input'
 $folderBox.Text=$folder
-$productionStart=${function:Start-MusicRenamerGuiProcess}
-function Start-MusicRenamerGuiProcess {throw 'fixture Process.Start failure'}
-$script:selection=$checkout
+$productionStart=${function:Start-MusicRenamerConfiguredProcess}
+function Start-MusicRenamerConfiguredProcess {throw 'fixture Process.Start failure'}
 Invoke-MusicRenamerFolderHandoff
 Assert ($null -eq $Script:RenamerGuiSession.Child -and $startButton.Enabled -and $renamerFolderStatus.Text.Contains('fixture Process.Start failure')) 'process start exception releases admission and reports error'
-Set-Item Function:Start-MusicRenamerGuiProcess $productionStart
+Set-Item Function:Start-MusicRenamerConfiguredProcess $productionStart
 $startButton.Enabled=$false
 Invoke-MusicRenamerFolderHandoff
 Assert ($null -eq $Script:RenamerGuiSession.Child) 'pre-job setup interval rejects handoff'
 $startButton.Enabled=$true
-$script:selection=$checkout
 # Reentrant download attempts while picker owns admission must not reach pipeline.
-function Select-MusicRenamerGuiCheckout {
+function Show-MusicRenamerSettingsDialog {
     Start-Download; Start-TrackedPlaylistBatch
-    return $script:selection
+    $Script:RenamerGuiSession.Mode='Source';$Script:RenamerGuiSession.Path=$checkout
+    return $true
 }
+$Script:RenamerGuiSession.Path=''
 $env:B2_DELAY='800'
 $folderSnapshot=$folderBox.Text
 Invoke-MusicRenamerFolderHandoff
@@ -216,7 +243,7 @@ $heartbeatTimer.Stop();$heartbeatTimer.Dispose()
 Assert ($null -eq $Script:RenamerGuiSession.Child -and $heartbeat -gt 5) 'responsive UI heartbeat and production exit timer'
 Assert ($renamerFolderStatus.Text.Contains('Exit Code=7') -and $renamerFolderStatus.Text.Contains('中文診斷：資料夾啟動失敗')) 'terminal exit/stderr visible outside download accounting'
 Assert ($startButton.Enabled -and $trackCheckButton.Enabled -and $trackSelectedButton.Enabled -and $renamerFolderButton.Enabled) 'controls restored after terminal result'
-Assert ($Script:RenamerGuiSession.Checkout -ceq $checkout -and (New-MusicRenamerGuiSession).Checkout -eq '') 'selection retained only within this session'
+Assert ((New-MusicRenamerGuiSession).Path -ceq $checkout) 'saved Source checkout survives a new session'
 $bitmap=[Drawing.Bitmap]::new($form.Width,$form.Height)
 try {$form.DrawToBitmap($bitmap,$form.ClientRectangle);$bitmap.Save((Join-Path $EvidenceRoot 'downloader-handoff.png'))} finally {$bitmap.Dispose()}
 # Closing the real owning form stops polling, but does not stop the child.
@@ -296,6 +323,7 @@ $headlessResult=Join-Path $EvidenceRoot 'headless.json'
 $headlessEnvelope=[IO.File]::ReadAllText($headlessResult) | ConvertFrom-Json
 Assert ($LASTEXITCODE -eq 1 -and -not $headlessEnvelope.winforms_loaded -and -not $headlessEnvelope.reason.Contains('headless must not load')) 'real headless path excludes WinForms and launcher'
 
-Assert (@(Get-ChildItem -LiteralPath $env:APPDATA -Recurse).Count -eq 0) 'isolated APPDATA unchanged'
+$appDataFiles=@(Get-ChildItem -LiteralPath $env:APPDATA -File -Recurse)
+Assert ($appDataFiles.Count -eq 1 -and $appDataFiles[0].FullName -ceq (Get-MusicRenamerLauncherSettingsPath)) 'isolated APPDATA contains only explicit Renamer launcher setting'
 Write-Utf8 (Join-Path $EvidenceRoot 'summary.json') (@{checks=$checks;status='PASS';native=$false;ps_version=$PSVersionTable.PSVersion.ToString()} | ConvertTo-Json)
 Write-Output "B2 PASS: $checks assertions; evidence=$EvidenceRoot"

@@ -7,7 +7,8 @@ param(
     [string]$HeadlessTrackedConfig = '',
     [string]$HeadlessResultPath = '',
     [switch]$EnableMusicRenamer,
-    [string]$MusicRenamerConfigPath = ''
+    [string]$MusicRenamerConfigPath = '',
+    [hashtable]$GuiDownloadWorker
 )
 
 # Compatibility admission only: automatic post-download naming has been removed.
@@ -16,7 +17,8 @@ if ($PSBoundParameters.ContainsKey('EnableMusicRenamer') -or $PSBoundParameters.
     exit 2
 }
 
-$Script:HeadlessMode = -not [string]::IsNullOrWhiteSpace($HeadlessTrackedConfig)
+$Script:GuiDownloadWorker = $GuiDownloadWorker
+$Script:HeadlessMode = $null -ne $GuiDownloadWorker -or -not [string]::IsNullOrWhiteSpace($HeadlessTrackedConfig)
 
 if (-not $Script:HeadlessMode) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -35,8 +37,10 @@ namespace YtAudioDownloader {
         public ConcurrentQueue<string> ErrorLines { get; private set; }
         public Process Process { get; private set; }
         public bool Started { get; private set; }
+        public bool CaptureSplitStreams { get; set; }
 
         public LoggedProcess() {
+            CaptureSplitStreams = true;
             Lines = new ConcurrentQueue<string>();
             OutputLines = new ConcurrentQueue<string>();
             ErrorLines = new ConcurrentQueue<string>();
@@ -46,10 +50,10 @@ namespace YtAudioDownloader {
             Process = new Process();
             Process.StartInfo = startInfo;
             Process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) {
-                if (e.Data != null) { Lines.Enqueue(e.Data); OutputLines.Enqueue(e.Data); }
+                if (e.Data != null) { Lines.Enqueue(e.Data); if (CaptureSplitStreams) OutputLines.Enqueue(e.Data); }
             };
             Process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
-                if (e.Data != null) { Lines.Enqueue(e.Data); ErrorLines.Enqueue(e.Data); }
+                if (e.Data != null) { Lines.Enqueue(e.Data); if (CaptureSplitStreams) ErrorLines.Enqueue(e.Data); }
             };
             Started = Process.Start();
             Process.BeginOutputReadLine();
@@ -290,6 +294,7 @@ $OutputRoot = Join-Path $AppRoot 'downloads'
 $YtDlp = Join-Path $ToolsRoot 'yt-dlp.exe'
 . (Join-Path $AppRoot 'YtDlpVersionManager.ps1')
 $Ffmpeg = Join-Path $ToolsRoot 'ffmpeg.exe'
+$Ffprobe = Join-Path $ToolsRoot 'ffprobe.exe'
 $Deno = Join-Path $ToolsRoot 'deno.exe'
 $PoTokenRoot = Join-Path $ToolsRoot 'po-token-provider'
 $PoTokenProviderRoot = Join-Path $PoTokenRoot 'bgutil-ytdlp-pot-provider'
@@ -323,6 +328,10 @@ function Invoke-UiEvents {
 }
 
 function Write-Log([string]$Message) {
+    if ($Script:GuiDownloadWorker) {
+        $Script:GuiDownloadWorker.Events.Enqueue(@{ Kind='Log'; Text="[$(Get-Date -Format 'HH:mm:ss')] $Message" })
+        return
+    }
     if ($Script:HeadlessMode) {
         [Console]::Out.WriteLine("[$(Get-Date -Format 'HH:mm:ss')] $Message")
         return
@@ -331,7 +340,26 @@ function Write-Log([string]$Message) {
     $targetLog.AppendText("[$(Get-Date -Format 'HH:mm:ss')] $Message`r`n")
     $targetLog.SelectionStart = $targetLog.TextLength
     $targetLog.ScrollToCaret()
-    Invoke-UiEvents
+}
+
+function Assert-DownloadNotCancelled {
+    if ($Script:GuiDownloadWorker -and $Script:GuiDownloadWorker.Stop.IsSet) {
+        throw [OperationCanceledException]::new('已取消下載準備。')
+    }
+}
+
+function Publish-DownloadWorkerStatus([string]$State, $Statistics, [string]$Result = '') {
+    if (-not $Script:GuiDownloadWorker) { return }
+    if ($Statistics) {
+        $Statistics = @{
+            ExpectedTotal=$Statistics.ExpectedTotal
+            Items=@{Count=$Statistics.Items.Count}
+            Success=@{Count=$Statistics.Success.Count}
+            Skipped=@{Count=$Statistics.Skipped.Count}
+            Failed=@{Count=$Statistics.Failed.Count}
+        }
+    }
+    $Script:GuiDownloadWorker.Events.Enqueue(@{ Kind='Status'; State=$State; Statistics=$Statistics; Result=$Result })
 }
 
 # ProcessStartInfo.ArgumentList only exists in PowerShell 7/.NET Core.  This
@@ -346,6 +374,7 @@ function ConvertTo-ProcessArgument([string]$Value) {
 }
 
 function Invoke-CapturedProcess([string]$FileName, [string[]]$Arguments, [string]$WorkingDirectory = $AppRoot, [string]$YtDlpUsePath) {
+    Assert-DownloadNotCancelled
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $FileName; $psi.WorkingDirectory = $WorkingDirectory
     $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
@@ -355,12 +384,20 @@ function Invoke-CapturedProcess([string]$FileName, [string[]]$Arguments, [string
     $finished = $false
     try {
         $process.Start($psi)
-        while (-not $process.Process.HasExited) { Invoke-UiEvents; Start-Sleep -Milliseconds 80 }
+        while (-not $process.Process.HasExited) {
+            # Bridge export/validation owns its own deadlines and validation child/lease.
+            if ($Script:GuiDownloadWorker -and $Script:GuiDownloadWorker.Stop.IsSet -and $FileName -ine $CookieBridgeExe) {
+                [YtAudioDownloader.DownloadProcessController]::TerminateTree($process.Process.Id)
+            }
+            Invoke-UiEvents
+            Start-Sleep -Milliseconds 80
+        }
         $process.Process.WaitForExit()
         $finished = $true
         $stdout = [System.Collections.Generic.List[string]]::new(); $stderr = [System.Collections.Generic.List[string]]::new(); $line = $null
         while ($process.OutputLines.TryDequeue([ref]$line)) { $stdout.Add($line) }
         $line = $null; while ($process.ErrorLines.TryDequeue([ref]$line)) { $stderr.Add($line) }
+        Assert-DownloadNotCancelled
         return [pscustomobject]@{ ExitCode = $process.Process.ExitCode; CommandLine = $psi.Arguments; Stdout = @($stdout); Stderr = @($stderr) }
     } finally {
         if ($lease) {
@@ -406,8 +443,11 @@ function Stop-PoTokenProvider {
     try {
         Drain-PoTokenProviderOutput
         if (-not $Script:PoTokenProviderProcess.Process.HasExited) {
-            $Script:PoTokenProviderProcess.Process.Kill()
+            if ($Script:GuiDownloadWorker) {
+                [YtAudioDownloader.DownloadProcessController]::TerminateTree($Script:PoTokenProviderProcess.Process.Id)
+            } else { $Script:PoTokenProviderProcess.Process.Kill() }
         }
+        if ($Script:GuiDownloadWorker) { $Script:PoTokenProviderProcess.Process.WaitForExit() }
         Drain-PoTokenProviderOutput
         Write-Log '[PO Token] Provider stopped'
     } catch {
@@ -417,9 +457,11 @@ function Stop-PoTokenProvider {
 
 function Ensure-PoTokenProviderRetryPatch([string]$PluginZip) {
     $runtimeRoot = Join-Path $PoTokenRoot 'plugin-runtime'
-    New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
-    Expand-Archive -LiteralPath $PluginZip -DestinationPath $runtimeRoot -Force
-    $sourcePath = Join-Path $runtimeRoot 'yt_dlp_plugins\extractor\getpot_bgutil_http.py'
+    # yt-dlp treats --plugin-dirs as a collection of plugin bundles.
+    $bundle = Join-Path $runtimeRoot 'bgutil'
+    New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+    Expand-Archive -LiteralPath $PluginZip -DestinationPath $bundle -Force
+    $sourcePath = Join-Path $bundle 'yt_dlp_plugins\extractor\getpot_bgutil_http.py'
     if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
         throw '解壓後找不到 bgutil HTTP provider plugin。'
     }
@@ -475,10 +517,12 @@ function Ensure-PoTokenProvider {
         }
         if (-not (Test-Path -LiteralPath $PoTokenPluginZip -PathType Leaf)) {
             Write-Log '[PO Token] 正在下載 bgutil yt-dlp plugin…'
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/Brainicism/bgutil-ytdlp-pot-provider/releases/latest/download/bgutil-ytdlp-pot-provider.zip' -OutFile $PoTokenPluginZip
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/Brainicism/bgutil-ytdlp-pot-provider/releases/latest/download/bgutil-ytdlp-pot-provider.zip' -OutFile $PoTokenPluginZip -TimeoutSec 120
             $setupLines.Add('Plugin ZIP downloaded from the provider latest release.')
         }
+        Assert-DownloadNotCancelled
         $runtimePluginRoot = Ensure-PoTokenProviderRetryPatch $PoTokenPluginZip
+        Assert-DownloadNotCancelled
         $nodeModules = Join-Path $serverRoot 'node_modules'
         if (-not (Test-Path -LiteralPath $nodeModules -PathType Container)) {
             Write-Log '[PO Token] 正在準備 bgutil Deno provider 依賴…'
@@ -508,6 +552,7 @@ function Ensure-PoTokenProvider {
             $nextUpdate = 10
             $deadline = (Get-Date).AddSeconds(120)
             while ((Get-Date) -lt $deadline -and -not $serverReady -and -not $providerProcess.Process.HasExited) {
+                Assert-DownloadNotCancelled
                 Start-Sleep -Milliseconds 250; Invoke-UiEvents
                 $serverReady = Test-PoTokenProviderPing $providerBaseUrl
                 $line = $null
@@ -535,6 +580,12 @@ function Ensure-PoTokenProvider {
         if (-not (Test-PoTokenProviderPing $providerBaseUrl)) {
             throw 'bgutil HTTP provider 的 /ping 健康檢查失敗。'
         }
+        if ($Script:PoTokenProviderProcess) {
+            $Script:PoTokenProviderProcess.CaptureSplitStreams = $false
+            $discard = $null
+            while ($Script:PoTokenProviderProcess.OutputLines.TryDequeue([ref]$discard)) {}
+            while ($Script:PoTokenProviderProcess.ErrorLines.TryDequeue([ref]$discard)) {}
+        }
         $setupLines.Add('bgutil HTTP provider ready at http://127.0.0.1:4416 (localhost only).')
         return [pscustomobject]@{ PluginRoot = $runtimePluginRoot; BaseUrl = $providerBaseUrl; SetupLines = @($setupLines) }
     } catch {
@@ -549,26 +600,34 @@ function Ensure-Tools {
     New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
 
     Initialize-YtDlpInstallation $YtDlp
-    if (-not (Test-Path $Ffmpeg)) {
-        Write-Log '正在下載 FFmpeg…'
-        $zip = Join-Path $env:TEMP 'ffmpeg-release-essentials.zip'
+    Assert-DownloadNotCancelled
+    if (-not [IO.File]::Exists($Ffmpeg) -or -not [IO.File]::Exists($Ffprobe)) {
+        Write-Log '正在取得 FFmpeg／FFprobe…'
+        $extract = Join-Path $env:TEMP ('ffmpeg-' + [guid]::NewGuid())
+        $zip = Join-Path $extract 'ffmpeg-release-essentials.zip'
+        $expanded = Join-Path $extract 'expanded'
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip
-            $extract = Join-Path $env:TEMP ('ffmpeg-' + [guid]::NewGuid())
-            Expand-Archive -Path $zip -DestinationPath $extract -Force
-            $ffmpegSource = Get-ChildItem -Path $extract -Filter 'ffmpeg.exe' -Recurse | Select-Object -First 1
+            [void][IO.Directory]::CreateDirectory($extract)
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip -TimeoutSec 120
+            Assert-DownloadNotCancelled
+            Expand-Archive -LiteralPath $zip -DestinationPath $expanded
+            $ffmpegSource = Get-ChildItem -LiteralPath $expanded -Filter 'ffmpeg.exe' -File -Recurse | Select-Object -First 1
             if (-not $ffmpegSource) { throw '下載的 FFmpeg 壓縮檔中找不到 ffmpeg.exe。' }
-            Copy-Item -LiteralPath $ffmpegSource.FullName -Destination $Ffmpeg -Force
+            $ffprobeSource = Join-Path $ffmpegSource.DirectoryName 'ffprobe.exe'
+            if (-not [IO.File]::Exists($ffprobeSource)) { throw '下載的 FFmpeg 壓縮檔中找不到同組 ffprobe.exe。' }
+            if (-not [IO.File]::Exists($Ffprobe)) { Copy-Item -LiteralPath $ffprobeSource -Destination $Ffprobe }
+            if (-not [IO.File]::Exists($Ffmpeg)) { Copy-Item -LiteralPath $ffmpegSource.FullName -Destination $Ffmpeg }
         } finally {
-            if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
-            if ($extract -and (Test-Path $extract)) { Remove-Item -LiteralPath $extract -Recurse -Force }
+            if (Test-Path -LiteralPath $extract) { Remove-Item -LiteralPath $extract -Recurse -Force }
         }
     }
+    Assert-DownloadNotCancelled
     if (-not (Test-Path $Deno)) {
         Write-Log '正在下載 Deno（YouTube JavaScript challenge 支援）…'
         $zip = Join-Path $env:TEMP 'deno-x86_64-pc-windows-msvc.zip'
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip' -OutFile $zip
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip' -OutFile $zip -TimeoutSec 120
+            Assert-DownloadNotCancelled
             $extract = Join-Path $env:TEMP ('deno-' + [guid]::NewGuid())
             Expand-Archive -Path $zip -DestinationPath $extract -Force
             $denoSource = Get-ChildItem -Path $extract -Filter 'deno.exe' -Recurse | Select-Object -First 1
@@ -1140,6 +1199,10 @@ function Start-TrackedPlaylistBatch([string[]]$ConfigPaths = @()) {
         [System.Windows.Forms.MessageBox]::Show('目前沒有已啟用的追蹤播放清單。', '播放清單追蹤', 'OK', 'Information') | Out-Null
         return
     }
+    if ($Script:GuiDownloadCoordinator) {
+        Start-GuiDownloadWork @{ TrackerPaths = @($ConfigPaths) }
+        return
+    }
     $Script:TrackedPlaylistQueue.Clear()
     foreach ($path in $ConfigPaths) { $Script:TrackedPlaylistQueue.Enqueue($path) }
     $Script:TrackerBatchActive = $true
@@ -1186,7 +1249,8 @@ function Invoke-TrackedPlaylistCheck([string]$ConfigPath) {
             try { Update-TrackedPlaylistTimestamps $ConfigPath $false $trackerLease } catch { Write-Log "[Tracker] 無法更新檢查時間：$($_.Exception.Message)" }
             finally { $trackerLease.Dispose(); $trackerLease = $null }
         }
-        if ($Script:HeadlessMode) { throw }
+        if ($Script:GuiDownloadWorker) { Publish-DownloadWorkerStatus 'Idle' $null 'failed' }
+        elseif ($Script:HeadlessMode) { throw }
         Start-NextTrackedPlaylistCheck
     } finally {
         if ($trackerLease -and $Script:DownloadContext.TrackerLease -ne $trackerLease) { $trackerLease.Dispose() }
@@ -1630,6 +1694,10 @@ function Update-ProviderHealth($Context) {
 
 function Complete-DownloadSession($Context) {
     $downloadTimer.Stop()
+    if ($Script:GuiDownloadWorker) {
+        Close-DownloadJob
+        $Script:ActiveProcess.WaitForExit()
+    }
     Drain-DownloadProcessOutput $Context
     if ($Context.PreserveSource) { Drain-PoTokenProviderOutput }
     if ($Context.HealthRequest) {
@@ -1660,6 +1728,7 @@ function Complete-DownloadSession($Context) {
         if ($Context.ProviderSession) { Stop-PoTokenProvider }
         Write-DownloadSummary $Context.Statistics $Script:DownloadCancelled $processFailed $Context.PlaylistRequested
         $jobProjection = Get-DownloadJobProjection $Context.Statistics $Script:DownloadCancelled $processFailed
+        if ($Script:GuiDownloadWorker) { Publish-DownloadWorkerStatus 'Idle' $Context.Statistics $jobProjection.status }
         if ($Context.TrackerConfiguration) {
             $trackerSuccessful = $jobProjection.status -eq 'completed'
             Write-TrackedPlaylistSummary $Context.TrackerConfiguration $Context.Statistics $Script:DownloadCancelled $processFailed
@@ -1734,13 +1803,14 @@ function Start-Download {
         $TrackerConfiguration = $null,
         [string]$TrackerConfigPath = '',
         [string]$TrackerArchivePath = '',
-        [IO.FileStream]$TrackerLease
+        [IO.FileStream]$TrackerLease,
+        [hashtable]$Request
     )
     if (-not $Script:HeadlessMode -and (Test-MusicRenamerGuiBusy $Script:RenamerGuiSession)) {
         Show-MusicRenamerGuiNotice '請先關閉本次開啟的 Music Renamer，再開始下載。'
         return
     }
-    $url = if ($TrackerConfiguration) { [string]$TrackerConfiguration.playlist_url } else { $urlBox.Text.Trim() }
+    $url = if ($TrackerConfiguration) { [string]$TrackerConfiguration.playlist_url } elseif ($Request) { $Request.Url } else { $urlBox.Text.Trim() }
     if ([string]::IsNullOrWhiteSpace($url)) {
         [System.Windows.Forms.MessageBox]::Show('請貼上影片或播放清單網址。', '缺少網址', 'OK', 'Warning') | Out-Null
         return
@@ -1758,15 +1828,18 @@ function Start-Download {
     try {
         $startButton.Enabled = $false
         $cancelButton.Enabled = $true
+        Assert-DownloadNotCancelled
+        Publish-DownloadWorkerStatus 'PreparingDependencies' $downloadStatistics
         Ensure-Tools
+        Assert-DownloadNotCancelled
         $ytDlpLease = Enter-YtDlpUse $YtDlp
 
-        $format = if ($TrackerConfiguration -and $TrackerConfiguration.audio_format) { [string]$TrackerConfiguration.audio_format } else { $formatBox.SelectedItem.ToString().ToLowerInvariant() }
-        $qualityMode = if ($TrackerConfiguration -and $TrackerConfiguration.quality_mode) { [string]$TrackerConfiguration.quality_mode } else { $qualityModeBox.SelectedItem.ToString() }
+        $format = if ($TrackerConfiguration -and $TrackerConfiguration.audio_format) { [string]$TrackerConfiguration.audio_format } elseif ($Request) { $Request.Format } else { $formatBox.SelectedItem.ToString().ToLowerInvariant() }
+        $qualityMode = if ($TrackerConfiguration -and $TrackerConfiguration.quality_mode) { [string]$TrackerConfiguration.quality_mode } elseif ($Request) { $Request.QualityMode } else { $qualityModeBox.SelectedItem.ToString() }
         $preserveSource = $qualityMode -eq '保留來源最佳品質'
-        $qualityLabel = if ($TrackerConfiguration -and $TrackerConfiguration.transcode_quality) { [string]$TrackerConfiguration.transcode_quality } else { $qualityBox.SelectedItem.ToString() }
+        $qualityLabel = if ($TrackerConfiguration -and $TrackerConfiguration.transcode_quality) { [string]$TrackerConfiguration.transcode_quality } elseif ($Request) { $Request.Quality } else { $qualityBox.SelectedItem.ToString() }
         $quality = if ($qualityLabel.StartsWith('0')) { '0' } else { $qualityLabel }
-        $destination = if ($TrackerConfiguration) { [string]$TrackerConfiguration.output_folder } else { $folderBox.Text.Trim() }
+        $destination = if ($TrackerConfiguration) { [string]$TrackerConfiguration.output_folder } elseif ($Request) { $Request.Destination } else { $folderBox.Text.Trim() }
         if ([string]::IsNullOrWhiteSpace($destination)) { $destination = $OutputRoot }
         New-Item -ItemType Directory -Force -Path $destination | Out-Null
 
@@ -1779,8 +1852,10 @@ function Start-Download {
         # Resolve authentication exactly once per download job.  In Cookie
         # Bridge mode this performs one fresh export and validation; every
         # item in the same playlist then reuses the resulting cookie file.
-        $selectedAuthentication = if ($TrackerConfiguration) { Get-TrackedPlaylistAuthenticationContext $TrackerConfiguration } else { Get-SelectedAuthenticationContext }
+        Publish-DownloadWorkerStatus 'Authenticating' $downloadStatistics
+        $selectedAuthentication = if ($TrackerConfiguration) { Get-TrackedPlaylistAuthenticationContext $TrackerConfiguration } elseif ($Request) { $Request.Authentication } else { Get-SelectedAuthenticationContext }
         $authentication = Resolve-AuthenticationContextValue $selectedAuthentication $url $preserveSource $true
+        Assert-DownloadNotCancelled
         Add-YtDlpAccessArguments $args $authentication
         $selectedBrowser = if ($authentication.Mode -eq 'Browser') { $authentication.Browser } else { $null }
         if ($selectedBrowser -eq 'chrome' -and @(Get-Process -Name 'chrome' -ErrorAction SilentlyContinue).Count -gt 0) {
@@ -1791,12 +1866,15 @@ function Start-Download {
         $downloadClient = 'Auto'
         $formatSelector = 'bestaudio/best'
         if ($preserveSource) {
+            Publish-DownloadWorkerStatus 'PreparingProvider' $downloadStatistics
             $providerSession = Ensure-PoTokenProvider
             if (-not (Test-PoTokenProviderPing $providerSession.BaseUrl)) {
                 throw 'PO Token provider 未通過 /ping 健康檢查；不會以 Auto client 繼續。'
             }
             Drain-PoTokenProviderOutput
             $downloadClient = 'web_music'
+            # The cached upstream ZIP in the default search path would shadow the patched bundle.
+            $args.Add('--no-plugin-dirs')
             $args.Add('--plugin-dirs'); $args.Add($providerSession.PluginRoot)
             $args.Add('--extractor-args'); $args.Add('youtube:player_client=web_music')
             $args.Add('--extractor-args'); $args.Add("youtubepot-bgutilhttp:base_url=$($providerSession.BaseUrl)")
@@ -1840,13 +1918,17 @@ function Start-Download {
         $args.Add('--print'); $args.Add('after_video:__YAD_ITEM_SUCCESS__%(.{id,playlist_index,playlist_count,n_entries,format_id})j')
         $args.Add('--progress')
         $args.Add('-o'); $args.Add((Join-Path $destination '%(playlist_index&{} - |)s%(title)s [%(id)s].%(ext)s'))
-        $playlistRequested = if ($TrackerConfiguration) { $true } else { [bool]$playlistCheck.Checked }
+        $playlistRequested = if ($TrackerConfiguration) { $true } elseif ($Request) { $Request.Playlist } else { [bool]$playlistCheck.Checked }
         if ($TrackerConfiguration) {
             if ([string]::IsNullOrWhiteSpace($TrackerArchivePath)) { throw '追蹤下載缺少 archive 路徑。' }
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $TrackerArchivePath) | Out-Null
             $args.Add('--download-archive'); $args.Add($TrackerArchivePath)
         }
-        if ($playlistRequested) { $args.Add('--yes-playlist') } else { $args.Add('--no-playlist') }
+        if ($playlistRequested) { $args.Add('--yes-playlist') } else {
+            $args.Add('--no-playlist')
+            # Canonical video URLs should resolve without any collection context.
+            $args.Add('--break-match-filters'); $args.Add('!playlist_id & id = ' + ($url -replace '^.*\?v=',''))
+        }
         $args.Add('--'); $args.Add($url)
 
         Write-Log "開始下載：格式 $format，模式 $qualityMode，輸出至 $destination"
@@ -1884,6 +1966,8 @@ function Start-Download {
         # only reads the queue on the UI thread, avoiding deadlocks and event
         # callback failures in Windows PowerShell 5.1.
         $loggedProcess = [YtAudioDownloader.LoggedProcess]::new()
+        $loggedProcess.CaptureSplitStreams = $false
+        Assert-DownloadNotCancelled
         try {
             $loggedProcess.Start($psi)
             $Script:ActiveProcess = $loggedProcess.Process
@@ -1925,16 +2009,32 @@ function Start-Download {
         }
         if ($Script:HeadlessMode) {
             while ($Script:DownloadState -ne 'Idle') {
+                if ($Script:GuiDownloadWorker) {
+                    if ($Script:GuiDownloadWorker.Stop.IsSet) { Stop-DownloadProcessTree }
+                    else {
+                        $command = $null
+                        while ($Script:GuiDownloadWorker.Commands.TryDequeue([ref]$command)) {
+                            if ($command -eq 'Pause') { [void](Suspend-DownloadProcess) }
+                            elseif ($command -eq 'Resume') { [void](Resume-DownloadProcess) }
+                        }
+                    }
+                    Publish-DownloadWorkerStatus $Script:DownloadState $downloadStatistics
+                }
                 Update-DownloadSession
                 Start-Sleep -Milliseconds 100
             }
         } else { $downloadTimer.Start() }
     } catch {
-        Write-Log "錯誤：$($_.Exception.Message)"
+        $cancelled = $Script:GuiDownloadWorker -and $Script:GuiDownloadWorker.Stop.IsSet
+        if ($cancelled) { Write-Log '[Download] 準備已取消。' }
+        else { Write-Log "錯誤：$($_.Exception.Message)" }
+        if ($Script:GuiDownloadWorker) {
+            Publish-DownloadWorkerStatus 'Idle' $downloadStatistics $(if ($cancelled) {'cancelled'} else {'failed'})
+        }
         if ($TrackerConfiguration) {
             Write-Log '[Tracker] Check failed before playlist processing'
             Write-Log "[Tracker] Reason: $($_.Exception.Message)"
-        } else {
+        } elseif (-not $Script:GuiDownloadWorker) {
             [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, '下載失敗', 'OK', 'Error') | Out-Null
         }
         Close-DownloadJob
@@ -2004,6 +2104,16 @@ if ($Script:HeadlessMode) {
     $downloadTimer | Add-Member -MemberType ScriptMethod -Name Start -Value { }
     $downloadTimer | Add-Member -MemberType ScriptMethod -Name Stop -Value { }
 
+    if ($Script:GuiDownloadWorker) {
+        if ($Script:GuiDownloadWorker.Request.TrackerPaths) {
+            foreach ($path in $Script:GuiDownloadWorker.Request.TrackerPaths) {
+                if ($Script:GuiDownloadWorker.Stop.IsSet) { break }
+                Invoke-TrackedPlaylistCheck $path
+            }
+        } else { Start-Download -Request $Script:GuiDownloadWorker.Request }
+        return
+    }
+
     $headlessExitCode = 1
     $externalConfigLease = $null
     try {
@@ -2062,22 +2172,8 @@ $form = [System.Windows.Forms.Form]@{
 }
 . (Join-Path $AppRoot 'DownloaderGuiStyle.ps1')
 . (Join-Path $AppRoot 'DownloaderGuiLayout.ps1')
-
-$form.Add_FormClosed({
-    if ($downloadTimer) { $downloadTimer.Stop() }
-    if ($Script:DownloadState -in @('Running', 'Paused')) {
-        Stop-DownloadProcessTree
-    }
-    Close-DownloadJob
-    if ($Script:DownloadContext.TrackerLease -or $Script:DownloadContext.YtDlpLease) {
-        if ($Script:ActiveProcess) { $Script:ActiveProcess.WaitForExit() }
-        if ($Script:DownloadContext.YtDlpLease) { Exit-YtDlpUse $Script:DownloadContext.YtDlpLease }
-        if ($Script:DownloadContext.TrackerLease) { $Script:DownloadContext.TrackerLease.Dispose() }
-    }
-    if ($Script:PoTokenProviderProcess -and -not $Script:PoTokenProviderProcess.Process.HasExited) {
-        $Script:PoTokenProviderProcess.Process.Kill()
-    }
-})
+. (Join-Path $AppRoot 'DownloaderGuiWork.ps1')
+$Script:GuiDownloadCoordinator = @{ Work=$null; Closing=$false; Auxiliary=$false; Result=''; Statistics=$null }
 
 function Format-TrackerDate([object]$Value) {
     if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { return '—' }
@@ -2126,7 +2222,9 @@ function Get-SelectedTrackerPath {
 function Update-TrackerSelectionDetails {
     $item = if ($trackerGrid.SelectedRows.Count) { $trackerGrid.SelectedRows[0].Cells[0].Tag }
     $actionable = $item -and $item -isnot [string]
-    foreach ($button in $trackEditButton,$trackToggleButton,$trackRemoveButton) { $button.Enabled=[bool]$actionable }
+    foreach ($button in $trackEditButton,$trackToggleButton,$trackRemoveButton) {
+        $button.Enabled=[bool]($actionable -and -not $Script:GuiDownloadCoordinator.Work)
+    }
     $trackSelectedButton.Enabled=[bool]($actionable -and $startButton.Enabled -and -not $Script:TrackerBatchActive)
     if ($actionable) {
         $trackToggleButton.Text=if ($item.enabled) { '停用' } else { '啟用' }
@@ -2368,62 +2466,55 @@ function Apply-ScheduleFromGui {
 
 $downloadTimer = [System.Windows.Forms.Timer]::new()
 $downloadTimer.Interval = 100
-$downloadTimer.Add_Tick({
-    if ($Script:DownloadTimerBusy) { return }
-    $Script:DownloadTimerBusy = $true
-    try {
-        $context = $Script:DownloadContext
-        $process = $Script:ActiveProcess
-        Update-DownloadSession
-        if ($context -and -not $Script:DownloadContext) {
-            $failed = [bool]($context.ProviderFailure -or $context.Statistics.JobFailureCategory -or $process.ExitCode -ne 0)
-            $projection = Get-DownloadJobProjection $context.Statistics $Script:DownloadCancelled $failed
-            $caption = switch ($projection.status) {
-                'completed' {'下載工作已完成'}
-                'cancelled' {'下載工作已結束'}
-                default {'下載工作有錯誤'}
-            }
-            Update-DownloadGuiStatus $context.Statistics $caption
-            Update-TrackerSelectionDetails
-        } elseif ($Script:DownloadContext) { Update-DownloadGuiStatus $Script:DownloadContext.Statistics }
+$downloadTimer.Add_Tick({ Receive-GuiDownloadWork })
+$form.Add_FormClosing({
+    param($sender,$event)
+    if ($Script:GuiDownloadCoordinator.Work) {
+        $event.Cancel = $true
+        $Script:GuiDownloadCoordinator.Closing = $true
+        Request-GuiDownloadStop
     }
-    finally { $Script:DownloadTimerBusy = $false }
 })
-$probeButton.Add_Click({ $Script:GuiLogChannel='Download'; Check-Formats })
-$startButton.Add_Click({
-    $Script:GuiLogChannel='Download'
-    Start-Download
-    if ($Script:DownloadContext) { Update-DownloadGuiStatus $Script:DownloadContext.Statistics }
-    else { Update-DownloadGuiStatus }
+$form.Add_FormClosed({ $downloadTimer.Dispose() })
+$probeButton.Add_Click({
+    if ($Script:GuiDownloadCoordinator.Work -or $Script:GuiDownloadCoordinator.Auxiliary) { return }
+    $Script:GuiDownloadCoordinator.Auxiliary = $true
+    try { $Script:GuiLogChannel='Download'; Check-Formats }
+    finally { $Script:GuiDownloadCoordinator.Auxiliary = $false }
 })
+$startButton.Add_Click({ $Script:GuiLogChannel='Download'; Start-SelectedGuiDownload })
 $cancelButton.Add_Click({
-    if ($Script:DownloadState -ne 'Running') { return }
-    if (-not (Suspend-DownloadProcess)) {
-        $endButton.PerformClick()
-        return
+    if ($Script:GuiDownloadCoordinator.Work -and $Script:DownloadState -eq 'Running') {
+        $Script:GuiDownloadCoordinator.Work.Commands.Enqueue('Pause')
     }
-    Update-DownloadGuiStatus $Script:DownloadContext.Statistics
 })
 $resumeButton.Add_Click({
-    if (-not (Resume-DownloadProcess)) { return }
-    Update-DownloadGuiStatus $Script:DownloadContext.Statistics
+    if ($Script:GuiDownloadCoordinator.Work -and $Script:DownloadState -eq 'Paused') {
+        $Script:GuiDownloadCoordinator.Work.Commands.Enqueue('Resume')
+    }
 })
 $endButton.Add_Click({
-    $context=$Script:DownloadContext
-    if (-not $context -or $Script:DownloadState -notin @('Running','Paused')) { return }
+    $work = $Script:GuiDownloadCoordinator.Work
+    if (-not $work -or $Script:DownloadState -eq 'Stopping') { return }
     if ((Show-DownloaderConfirmation $form '結束目前工作' '要結束目前下載工作嗎？已完成的項目會保留。' '結束下載' 'danger') -and
-        [object]::ReferenceEquals($context,$Script:DownloadContext)) {
-        Stop-DownloadProcessTree
-        Update-DownloadGuiStatus $Script:DownloadContext.Statistics
+        [object]::ReferenceEquals($work,$Script:GuiDownloadCoordinator.Work)) {
+        Request-GuiDownloadStop
     }
 })
 $openButton.Add_Click({ New-Item -ItemType Directory -Force -Path $folderBox.Text | Out-Null; Start-Process explorer.exe $folderBox.Text })
-Initialize-MusicRenamerFolderHandoff $renamerFolderButton $renamerFolderStatus
+Initialize-MusicRenamerFolderHandoff $renamerFolderButton $renamerFolderStatus $renamerSettingsButton $renamerSettingsStatus
 . (Join-Path $AppRoot 'YtDlpVersionTasks.ps1')
 . (Join-Path $AppRoot 'YtDlpVersionGui.ps1')
 Initialize-YtDlpVersionGui $form
 $updateButton.Add_Click({ Show-YtDlpVersionWindow })
-$trackAddButton.Add_Click({$playlistUrl=Show-TrackerUrlDialog;if($playlistUrl){$Script:GuiLogChannel='Tracker';Add-TrackedPlaylist $playlistUrl}})
+$trackAddButton.Add_Click({
+    if ($Script:GuiDownloadCoordinator.Work -or $Script:GuiDownloadCoordinator.Auxiliary) { return }
+    $Script:GuiDownloadCoordinator.Auxiliary = $true
+    try {
+        $playlistUrl = Show-TrackerUrlDialog
+        if ($playlistUrl) { $Script:GuiLogChannel='Tracker'; Add-TrackedPlaylist $playlistUrl }
+    } finally { $Script:GuiDownloadCoordinator.Auxiliary = $false }
+})
 $trackEditButton.Add_Click({$path=Get-SelectedTrackerPath;if(-not $path){[System.Windows.Forms.MessageBox]::Show('請先選擇一個播放清單。','播放清單追蹤','OK','Information')|Out-Null;return};try{if(Show-TrackerEditDialog $path){$Script:GuiLogChannel='Tracker';Write-Log '[Tracker] 設定已更新。';Refresh-TrackedPlaylistGrid}}catch{[System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'編輯失敗','OK','Error')|Out-Null}})
 $trackToggleButton.Add_Click({
     $path = Get-SelectedTrackerPath

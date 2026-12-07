@@ -5,6 +5,7 @@
 - Keep authentication, provider lifecycle, yt-dlp argument construction, download-session control, and per-item accounting in the Downloader pipeline.
 - Keep tracker persistence separate from downloading. The Monitor may orchestrate tracker workers, and the Task Scheduler manager may launch the Monitor, but neither should reimplement authentication, format selection, metadata, or download logic.
 - GUI and headless tracker execution must use the same Downloader pipeline. Headless execution must not load or create WinForms UI, message boxes, or interactive pickers.
+- GUI downloads and manual Tracker batches use a single background runspace. It owns child processes and leases through cleanup. The UI captures input, drains batched log and status messages, and sends pause, resume or stop requests. Keep waits, process control and UI access on their respective sides.
 
 ## Development verification
 
@@ -51,14 +52,15 @@
 - Isolate ordinary item and tracker failures so unrelated later items or trackers can continue. Fatal authentication, configuration, provider, or user-stop conditions may terminate the affected job and must not fall back to a weaker mode.
 - Let yt-dlp own archive membership and duplicate protection; do not infer or rewrite archive success from filenames or output-folder contents.
 - Preserve noninteractive scheduled execution and single-instance Monitor behavior.
+- GUI single-video download accepts an explicit YouTube video ID in a supported URL. It strips playlist context and rejects collection or mismatched item results before download. Whole-playlist and Tracker jobs retain playlist behavior.
 - Tracker mutations and backup/restore share the per-store file lease. Hold it through asynchronous yt-dlp archive writes and final timestamp persistence. See `docs/tracker-backup.md` for the write boundaries and recovery contract.
 
 ## External integration boundaries
 
 - Downloader does not perform post-download renaming or load Music Renamer Core. Retired automatic-naming settings must not authorize work; retain old user files without rewriting or deleting them, and reject retired CLI opt-in explicitly.
-- Music Renamer folder handoff is an explicit GUI action using an existing absolute directory and a trusted Renamer checkout selected for the current GUI session. B2 runs the fixed GUI module with the dedicated `.venv` Python in that checkout, without invoking the Renamer `.ps1` or falling back to system Python. Do not create a folder, infer a recent/tracker destination, or request automatic Scan, Rename, Undo, or settings persistence.
+- Music Renamer folder handoff is an explicit GUI action using an existing absolute directory and one persisted, user-selected launch target. The recommended mode runs exactly the selected `MusicRenamer.exe`; the compatibility mode runs the fixed GUI module with the selected checkout's dedicated `.venv` Python. Do not search for executables, invoke the Renamer `.ps1`, fall back to system Python, create a folder, infer a recent/tracker destination, or request automatic Scan, Rename, Undo, or Renamer settings saves.
 - Keep the independently launched Renamer outside download Job Objects and stop/close cleanup. Block this GUI's new downloads/tracker batches while picker or Renamer ownership is active; this is not a cross-instance filesystem lock.
-- The selected checkout provides its GUI runtime. Do not substitute a Downloader runtime or load another application's GUI dependencies during Downloader/headless startup.
+- The selected EXE bundle or Source checkout provides its own GUI runtime. Do not substitute a Downloader runtime or load another application's GUI dependencies during Downloader/headless startup.
 - Do not treat an integration design, adapter class, settings schema, transport protocol, or failure-statistics model as existing behavior until it has been implemented and verified in this repository.
 
 ## Runtime and sensitive data

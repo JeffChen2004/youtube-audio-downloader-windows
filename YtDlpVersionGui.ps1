@@ -39,8 +39,9 @@ function Update-YtDlpVersionView {
     $view.Apply.Text = if ($plan -and $plan.Action -ne 'Current') { Get-YtDlpGuiAction $plan.Action } else { '安裝／更新' }
     $view.Check.Enabled = -not $work
     $view.Refresh.Enabled = -not $work
-    $view.Apply.Enabled = -not $work -and -not $status.StateProblem -and $plan -and $plan.Action -ne 'Current'
-    $view.Rollback.Enabled = -not $work -and [bool]$status.RollbackAvailable
+    $downloadBusy = $null -ne $Script:GuiDownloadCoordinator.Work
+    $view.Apply.Enabled = -not $downloadBusy -and -not $work -and -not $status.StateProblem -and $plan -and $plan.Action -ne 'Current'
+    $view.Rollback.Enabled = -not $downloadBusy -and -not $work -and [bool]$status.RollbackAvailable
     $view.Channel.Enabled = -not $mutating
     $view.Auto.Enabled = -not $mutating
     $view.Save.Enabled = -not $mutating
@@ -63,6 +64,7 @@ function Update-YtDlpVersionView {
 function Start-YtDlpVersionWork([string]$Kind, [string]$Channel, $Selection, [switch]$KeepMessage) {
     $model = $Script:YtDlpVersionGui
     if ($model.Work -or $model.Closing) { return }
+    if ($Kind -in @('Apply','Rollback') -and ($Script:GuiDownloadCoordinator.Work -or $Script:GuiDownloadCoordinator.Auxiliary)) { return }
     if ($Kind -eq 'Check') { $model.Plan = $null }
     $engine = [PowerShell]::Create()
     try {

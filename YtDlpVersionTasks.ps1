@@ -124,7 +124,7 @@ function Get-YtDlpDependencyStatus([string]$Path) {
     "服務健康：$ping"
     foreach ($item in @(
         @('PO Token plugin ZIP', (Join-Path $tools 'yt-dlp-plugins\bgutil-ytdlp-pot-provider.zip')),
-        @('PO Token plugin runtime', (Join-Path $tools 'po-token-provider\plugin-runtime\yt_dlp_plugins\extractor\getpot_bgutil_http.py')),
+        @('PO Token plugin runtime', (Join-Path $tools 'po-token-provider\plugin-runtime\bgutil\yt_dlp_plugins\extractor\getpot_bgutil_http.py')),
         @('來源 Metadata plugin', (Join-Path $app 'plugins\source-metadata\yt_dlp_plugins\postprocessor\source_metadata.py'))
     )) {
         $present = if ([IO.File]::Exists($item[1])) { '檔案存在，載入未驗證' } else { '未找到' }

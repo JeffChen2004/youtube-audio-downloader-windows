@@ -12,11 +12,13 @@ Windows PowerShell WinForms 工具，可下載單支 YouTube 影片或播放清�
 - Chrome（只有 Chrome Cookie Bridge 模式需要）
 - Git（首次安裝 bgutil PO Token provider 時需要）
 - .NET Framework 4.x 的 64-bit C# compiler（建置 Cookie Bridge 時需要）
-- Music Renamer Source checkout 與其專屬 `.venv`（只有使用資料夾交接時需要）
+- 資料夾交接可選擇獨立的 `MusicRenamer.exe`（推薦），或具有專屬 `.venv` 的 Music Renamer Source checkout
 
 程式會在需要時下載官方 `yt-dlp.exe`、FFmpeg、Deno 及 bgutil provider/plugin 到 `tools/`。這些 runtime dependency 與編譯輸出不納入 source repository。
 
 ## 啟動
+
+私人 Portable 解壓後可雙擊 `YouTubeAudioDownloader.exe`。啟動與換機方式見 [私人 Portable 使用說明](docs/private-portable.md)。
 
 雙擊：
 
@@ -34,11 +36,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\YoutubeAudioDownloader
 
 ## Music Renamer 資料夾交接（選用）
 
-下載並累積歌曲後，可按「使用 Music Renamer 整理目前資料夾」，首次選取受信任、已完成 GUI 安裝且具有專屬 `.venv` 的 Music Renamer checkout 資料夾。選擇只在本次 GUI Session 記住；以 `--folder` 交接目前輸入框中的既存絕對資料夾，不猜測最近下載位置或 Tracker 位置、不建立資料夾。
+下載並累積歌曲後，可按「使用 Music Renamer 整理目前資料夾」。首次使用會要求設定受信任的 `MusicRenamer.exe`（推薦），也可保留既有 Source checkout 模式；啟動模式與明確指定的路徑保存在使用者 APPDATA。以 `--folder` 交接目前輸入框中的既存絕對資料夾，不猜測最近下載位置或 Tracker 位置、不建立資料夾。
 
-Renamer 只會選取資料夾；請自行預覽、確認後批次改名。其 GUI Python runtime 由獨立 Renamer checkout 管理。Picker／本次開啟的 Renamer 存活期間，本 GUI 不開始新下載或 Tracker batch；關閉 Downloader 不會終止 Renamer。詳見 [folder handoff 說明](integrations/music-renamer/README.md)。
+Renamer 只會選取資料夾；請自行掃描、預覽、確認後批次改名。EXE 模式直接啟動指定檔案；Source 模式的 GUI Python runtime 由獨立 Renamer checkout 管理。設定視窗／本次開啟的 Renamer 存活期間，本 GUI 不開始新下載或 Tracker batch；關閉 Downloader 不會終止 Renamer。詳見 [folder handoff 說明](integrations/music-renamer/README.md)。
 
-目前交接只支援既有 **Source checkout**：Downloader 直接執行該 checkout 的 `.venv\Scripts\python.exe` 與固定 `music_renamer_gui` module。Music Renamer 私人 Portable ZIP／EXE 是獨立成品；Downloader 尚未實作 Renamer EXE 探測、啟動或打包交接，請勿把現有 Source checkout 流程解讀為 EXE 支援。
+「工具與維護」可重新指定模式與路徑。Downloader 每次啟動前重驗路徑；失效時不執行、不搜尋替代 EXE，也不從 EXE 靜默切到 Source 或系統 Python。此設定只描述啟動目標，與已退休的 `data/music-renamer.json` 自動改名設定無關。
 
 此精簡版已移除下載後自動命名、舊第三分頁、Core adapter 與 managed Core runtime 接線。舊 `data/music-renamer.json` 不再讀取，無論 enabled 值或檔案是否損壞，都不會啟動自動改名；檔案與舊 runtime 留在原處並維持 ignored，不自動清理。舊 `-EnableMusicRenamer`／`-MusicRenamerConfigPath` 參數會在工作開始前明確拒絕（exit 2）。
 
@@ -46,7 +48,7 @@ Renamer 只會選取資料夾；請自行預覽、確認後批次改名。其 GU
 
 ## 下載與品質
 
-左側導覽分為「下載音訊」、「播放清單」、「自動追蹤」及「工具與維護」。未儲存偏好時使用深色主題，左下方可切換淺色或深色，選擇會儲存在此 checkout 的 `data/gui-theme.txt`。標題列、原生捲動條、下拉箭頭與 Windows 系統對話框沿用系統外觀。預設與最小視窗已在隔離環境的既有顯示縮放下驗證，高 DPI 尚未驗證。
+左側導覽分為「下載音訊」、「播放清單」、「自動追蹤」及「工具與維護」。未儲存偏好時使用深色主題，左下方可切換淺色或深色，選擇會儲存在程式根目錄的 `data/gui-theme.txt`。標題列、原生捲動條、下拉箭頭與 Windows 系統對話框沿用系統外觀。預設與最小視窗已在隔離環境的既有顯示縮放下驗證，高 DPI 尚未驗證。
 
 「下載音訊」支援：
 
@@ -55,7 +57,7 @@ Renamer 只會選取資料夾；請自行預覽、確認後批次改名。其 GU
 - Opus、MP3、M4A、FLAC、WAV
 - Chrome Cookie Bridge（預設）、Cookie 檔案、瀏覽器直接讀取或不登入。啟動時只選擇登入方式，Cookie 匯出仍由需要認證的操作觸發
 
-工作區提供暫停、繼續和確認結束，並顯示已確認的成功、跳過與失敗計數。品質探測位於「進階音質」，完整執行紀錄可收合。
+單支模式需要能辨識明確影片 ID 的網址，會排除播放清單上下文。純播放清單網址請勾選「下載整份播放清單」。GUI 在背景準備依賴、確認登入、啟動 Provider 及執行下載，工作期間可切換頁面與查看紀錄。下載子程序啟動後可暫停或繼續。結束或關閉時會等待目前步驟與程序收尾。工作區顯示成功、跳過與失敗計數，品質探測位於「進階音質」。
 
 「保留來源最佳品質」會對每支影片獨立使用以下優先順序：
 
@@ -227,7 +229,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\PlaylistMonitorTask.ps
 1. Tracker／Archive 備份還原與換機移轉（Phase 3B 已完成）。
 2. yt-dlp 版本管理與依賴狀態（Phase 4 已完成）。
 3. Downloader GUI 使用體驗與外觀優化（Phase 5）。
-4. Downloader 私人 Portable 打包與 Renamer EXE 交接（下一步，Phase 6）。
+4. Downloader 私人 Portable 打包與 Renamer EXE 交接（Phase 6）。
+5. 換機與升級驗收（Phase 7）。
 5. 換機及升級驗收。
 6. 作品集整理與後續實用功能。
 

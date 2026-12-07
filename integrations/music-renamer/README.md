@@ -16,17 +16,19 @@ Headless retains inert `rename_requested=false`, `rename_results=[]`, and
 `requires_attention=false` fields. Download success still depends on ordinary
 item/process/auth/provider/stop accounting, never a rename outcome.
 
-## Manual batch organization handoff (B2)
+## Manual batch organization handoff (B2 / Phase 6A)
 
 The Download tab also provides **使用 Music Renamer 整理目前資料夾** near the
 folder-opening controls. Automatic post-download naming has been removed. This entry only opens the
 independent Renamer GUI; it does not rename files or change download accounting.
 
-The first click asks you to select a trusted Music Renamer **checkout directory**.
-This authorizes running its Python executable and installed GUI code. The
-checkout must contain the Renamer project and its own `.venv` with Music Renamer
-GUI and Qt installed. The choice is remembered only for this Downloader session.
-Cancelling the picker starts no process and saves nothing.
+The recommended mode runs one trusted `MusicRenamer.exe` selected by the user.
+The compatibility mode runs a selected Music Renamer **Source checkout** whose
+own `.venv` contains the GUI and Qt. The mode and exact path are stored in
+`%APPDATA%\YouTube Audio Downloader\music-renamer-launcher.json`. First-run
+setup and later reassignment use the same themed dialog, also available from
+**工具與維護 → Music Renamer 設定**. Cancelling leaves the prior setting
+unchanged and starts no process.
 
 The handoff captures the exact current output-folder text. It requires an
 existing absolute directory: no creation, default `downloads` fallback, tracker
@@ -34,25 +36,24 @@ path inference, or assumption that this is the last job's destination. The
 Renamer GUI selects this folder only. You still scan/preview and confirm the
 batch yourself; Downloader does not request Scan, Rename, Undo, or settings saves.
 
-B2 runs that checkout's `.venv\Scripts\python.exe` directly with
-`-I -B -X utf8 -m music_renamer_gui --folder <absolute-folder>`. A missing runtime or
-package is reported in the handoff status and `[Renamer GUI]` log. To fix it,
-install the GUI in the chosen checkout's environment, then retry. B2 uses no
-system Python fallback, shell bridge, or policy override. This supports handoff
-from an already running Downloader GUI under Restricted. Launching Downloader's
-own `.ps1` still depends on PowerShell policy. Renamer's standalone `.ps1` and
-`.bat` remain available through their existing entry points. Process creation is
-an opening request and does not confirm GUI readiness or completed renaming.
+EXE mode starts exactly the configured file with
+`--folder <absolute-folder>`, using Windows command-line quoting compatible with
+PowerShell 5.1. Source mode runs that checkout's
+`.venv\Scripts\python.exe -I -B -X utf8 -m music_renamer_gui --folder
+<absolute-folder>`. A missing executable, runtime or package is reported in the
+handoff status and maintenance-page status. The user must reassign an invalid
+path. Downloader does not scan for another EXE, switch modes, invoke Renamer's
+wrapper scripts or fall back to system Python. Process creation is an opening
+request and does not confirm GUI readiness or completed renaming.
 
 Handoff is available only when idle, without an active download process or a
-tracker batch/queue. The picker and owned Renamer process block new downloads
+tracker batch/queue. The settings dialog and owned Renamer process block new downloads
 and tracker batches in this GUI, including direct handler admission. After exit
 and diagnostic collection, these controls become available again. GUI polling
 does not block on the Renamer lifetime. Closing Downloader stops its polling,
 but does not kill Renamer or put it in the download kill-on-close Job Object.
 This coordination does not lock folders against separate scheduled workers,
-other Downloader/Renamer instances, or external tools. If the selected checkout
-is moved, restart this session to choose its new location.
+other Downloader/Renamer instances, or external tools.
 
 Focused verification uses an isolated fixture venv and empty folders. Run from
 a Windows PowerShell 5.1 session that allows local test scripts:
@@ -63,8 +64,9 @@ a Windows PowerShell 5.1 session that allows local test scripts:
 
 `EvidenceRoot` must be new. The test requires Python with `venv` support, either
 available to the test runner or supplied via `-RenamerRoot`. The fixture verifies
-Windows argv and process handling. Verify the real Qt window and lifecycle
-separately with an installed Renamer checkout. No media is required.
+Windows argv, persisted launcher settings, EXE/Source dispatch and process
+handling. Verify the real Qt window and lifecycle separately with the packaged
+EXE and, when needed, an installed Source checkout. No media is required.
 
 ## Lean download regression
 

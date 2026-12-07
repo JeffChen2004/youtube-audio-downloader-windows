@@ -131,13 +131,13 @@ $folderBox = [Windows.Forms.TextBox]@{ Dock='Top'; Text=$OutputRoot; AccessibleN
 Add-DownloaderRow $input $folderBox
 $browseButton = New-DownloaderButton '選擇…'
 $openButton = New-DownloaderButton '開啟資料夾'
-$renamerFolderButton = New-DownloaderButton 'Music Renamer'
+$renamerFolderButton = New-DownloaderButton '使用 Music Renamer 整理目前資料夾'
 Add-DownloaderRow $input (New-DownloaderActions @($browseButton,$openButton,$renamerFolderButton))
 $renamerFolderStatus=New-DownloaderLabel '' 'muted'
 $renamerFolderStatus.MaximumSize=[Drawing.Size]::new(325,0)
 Add-DownloaderRow $input $renamerFolderStatus
 $renamerFolderStatus.Visible=$false
-$toolTip.SetToolTip($renamerFolderButton,'將此欄中的既有資料夾交給可信任的 Music Renamer Source checkout。請在 Renamer 手動掃描及確認。')
+$toolTip.SetToolTip($renamerFolderButton,'將此欄中的既有資料夾交給已設定的受信任 MusicRenamer.exe 或 Source checkout。請在 Renamer 手動掃描及確認。')
 $browseButton.Add_Click({
     $picker = [Windows.Forms.FolderBrowserDialog]@{ SelectedPath=$folderBox.Text }
     try { if ($picker.ShowDialog($form) -eq 'OK') { $folderBox.Text=$picker.SelectedPath } } finally { $picker.Dispose() }
@@ -307,6 +307,18 @@ $maintenanceExport = New-DownloaderButton '匯出備份'
 $maintenanceImport = New-DownloaderButton '匯入備份'
 Add-DownloaderRow $backupCard (New-DownloaderActions @($maintenanceExport,$maintenanceImport))
 Add-DownloaderRow $maintenancePage $backupCard
+$renamerCard = New-DownloaderTable 1 14
+$renamerCard.AutoSize=$true
+$renamerCard.Tag='surface'
+$renamerCard.Margin=[Windows.Forms.Padding]::new(0,10,0,0)
+Add-DownloaderRow $renamerCard (New-DownloaderLabel 'Music Renamer' 'section')
+Add-DownloaderRow $renamerCard (New-DownloaderLabel '設定受信任的 Portable EXE（推薦）或既有 Source checkout；下載頁可一鍵交接目前資料夾。' 'muted')
+$renamerSettingsButton = New-DownloaderButton 'Music Renamer 設定' 'primary'
+Add-DownloaderRow $renamerCard (New-DownloaderActions @($renamerSettingsButton))
+$renamerSettingsStatus = New-DownloaderLabel '' 'muted'
+$renamerSettingsStatus.MaximumSize=[Drawing.Size]::new(760,0)
+Add-DownloaderRow $renamerCard $renamerSettingsStatus
+Add-DownloaderRow $maintenancePage $renamerCard
 Add-DownloaderRow $maintenancePage ([Windows.Forms.Panel]::new()) 100
 
 Update-QualityControls
@@ -320,11 +332,14 @@ function Update-DownloadGuiStatus($Statistics, [string]$Result = '') {
     $cancelButton.Enabled=$state -eq 'Running'
     $cancelButton.Text='暫停'
     $resumeButton.Enabled=$state -eq 'Paused'
-    $endButton.Enabled=$state -in @('Running','Paused')
+    $endButton.Enabled=$state -in @('PreparingDependencies','Authenticating','PreparingProvider','Running','Paused')
     $downloadStatusLabel.Text = switch ($state) {
+        'PreparingDependencies' {'準備下載依賴…'}
+        'Authenticating' {'確認登入…'}
+        'PreparingProvider' {'啟動 PO Token Provider…'}
         'Running' {'下載中'}
         'Paused' {'已暫停'}
-        'Stopping' {'結束中…'}
+        'Stopping' {'結束中，正在等待目前步驟收尾…'}
         default { if ($Result) { $Result } else { '就緒' } }
     }
     if ($Statistics) {

@@ -24,7 +24,7 @@ Phase 3B 資料層以 Windows PowerShell 5.1 為執行基準。先在同一個 s
 同一個狀態目錄的 `.tracker-state.lock` 用 Windows 獨占檔案 handle 協調。鎖檔留在原處，handle 的開關才代表鎖狀態。操作遇到已持有的鎖會立即失敗，可在下載或其他操作完成後重試。
 
 - GUI 建立持鎖跨 Archive 初始化及 JSON 寫入。編輯提交、切換、移除和時間戳更新在鎖內讀寫。
-- GUI 批次、Monitor worker 和直接 Headless 共用 Tracker 執行入口。自讀取 Tracker 起持鎖，涵蓋原生 yt-dlp 寫 Archive、正常結束及最終時間戳寫入。正常關窗途徑會等目前子程序退出後釋放。Monitor 可先枚舉設定，但每個 worker 會持鎖重新讀取並檢查停用狀態。原有 Monitor 互斥照常保留。
+- GUI 批次、Monitor worker 和直接 Headless 共用 Tracker 執行入口。GUI 批次由背景 runspace 逐項執行，自讀取 Tracker 起持鎖，涵蓋原生 yt-dlp 寫 Archive、正常結束及最終時間戳寫入。正常關窗會要求 worker 停止，等子程序退出並釋放鎖後關閉。Monitor 可先枚舉設定，但每個 worker 會持鎖重新讀取並檢查停用狀態。原有 Monitor 互斥照常保留。
 - 匯入先檢查整批衝突。原本的 JSON、Archive 或對應 ID 任一已存在就拒絕。暫存檔不符合 Monitor 讀取規則。先發布所有 Archive，再以同目錄移動逐一發布完整且停用的 Tracker JSON。
 - 驗證、衝突和鎖定失敗會拋出錯誤。發布階段成功回傳 `Restored`。失敗時反向移除本次發布的檔並回傳 `RolledBack`；復原或暫存清理不完整則回傳 `RecoveryIncomplete` 與 `ResidualPaths`，保留未能移除的 Tracker 所需 Archive。檢查殘留狀態後才能重試。
 - 多檔發布與回復沒有跨檔原子性或 crash safety 保證。突然中止可能留下暫存檔、孤立 Archive 或已發布的停用 Tracker。舊版程式、外部直接編輯及非正常終止後存活的外部程序不受這項協定保障。備份與還原前應關閉共用此目錄的舊版程序。
