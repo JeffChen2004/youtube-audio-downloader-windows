@@ -297,6 +297,14 @@ Add-DownloaderRow $versionCard (New-DownloaderLabel '查看安裝頻道、檢查
 $updateButton = New-DownloaderButton '版本與依賴' 'primary'
 Add-DownloaderRow $versionCard (New-DownloaderActions @($updateButton))
 Add-DownloaderRow $maintenancePage $versionCard
+$bridgeCard = New-DownloaderTable 1 14
+$bridgeCard.Tag='surface'
+$bridgeCard.AutoSize=$true
+$bridgeCard.Margin=[Windows.Forms.Padding]::new(0,8,0,0)
+Add-DownloaderRow $bridgeCard (New-DownloaderLabel 'Cookie Bridge' 'section')
+$cookieBridgeManage = New-DownloaderButton 'Cookie Bridge 管理'
+Add-DownloaderRow $bridgeCard (New-DownloaderActions @($cookieBridgeManage))
+Add-DownloaderRow $maintenancePage $bridgeCard
 $backupCard = New-DownloaderTable 1 14
 $backupCard.AutoSize=$true
 $backupCard.Tag='surface'

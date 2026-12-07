@@ -1,5 +1,6 @@
 # Authentication and browser session data
 /data/auth/
+/data/bridge-diagnostic/
 [Cc]ookies*.txt
 *.[Cc]ookies.txt
 youtube.cookies.txt

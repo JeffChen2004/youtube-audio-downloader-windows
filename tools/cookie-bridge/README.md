@@ -1,6 +1,6 @@
-# YouTube Cookie Bridge prototype
+# YouTube Cookie Bridge
 
-這是一個獨立的 Chrome Native Messaging prototype。它不讀取 Chrome SQLite Cookies database，也不修改 `YoutubeAudioDownloader.ps1`。
+Cookie Bridge 使用 Chrome Native Messaging 與 Chrome Extension API。匯出由明確的下載或 CLI 請求觸發。
 
 ## 架構
 
@@ -14,24 +14,36 @@
 
 ## 建置與安裝
 
-在 Windows PowerShell 執行：
+Source checkout 更新 `CookieBridge.cs` 後，需用下列命令重建本機 `dist`。Git 不追蹤該目錄，Portable Builder 的建置也只輸出到候選目錄。先關閉 Downloader、Monitor 並等候 Bridge 作業結束。若需回退，先在安裝目錄外備份原 EXE。從 repository 根目錄以 Windows PowerShell 執行：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\cookie-bridge\build.ps1
 .\tools\cookie-bridge\dist\cookie-bridge.exe self-test
+.\tools\cookie-bridge\dist\cookie-bridge.exe management-probe
 ```
+
+新版 Host 回傳 `cookie-bridge-management-v1`。管理介面分別標示缺檔、舊版及探測失敗；Host 狀態與登錄指向各自核對。Portable 隨包提供相容 Host，遇到缺檔或版本不符時請核對 Manifest，必要時將完整套件解壓至新目錄。
+
+同一使用者可保留多份安裝。日常使用 Source 時，請確認登錄指向該 checkout。重建或解壓本身不會切換 Host、Extension 或 Windows 排程。
 
 1. 開啟 `chrome://extensions`。
 2. 開啟「開發人員模式」。
 3. 選擇「載入未封裝項目」，指定 `tools\cookie-bridge\extension`。
 4. 此 extension 透過 manifest public key 固定 ID 為 `fijankghajiibgecbhcplneaebaijgma`。
-5. 註冊目前使用者的 Native Messaging host：
+5. 在「工具與維護 → Cookie Bridge 管理」比較原路徑與新路徑，確認「安裝／重新註冊」。GUI 使用下列既有 CLI，並於程序結束後重讀登錄：
 
 ```powershell
 .\tools\cookie-bridge\dist\cookie-bridge.exe install
 ```
 
 `install` 只寫入 HKCU 的 Chrome Native Messaging host 登錄以及被 `.gitignore` 排除的 `data/auth` 設定。
+
+### 路徑切換與連線檢查
+
+- 狀態按 Google Chrome 預設查找順序讀取：允許使用者層級 Host 時先 HKCU 後 HKLM，同一 hive 先查 32-bit view。Manifest 的名稱、`stdio`、Host EXE 與固定 allowed origin 都需符合。特殊登錄值、存取失敗或已知政策限制會顯示無法確認。瀏覽器或企業政策的實際行為以真實握手為準。
+- 註冊前先關閉同帳號其他 Downloader，等候下載、Tracker、Monitor、排程及 CLI 匯出結束。GUI 檢查本身作業與可辨識的舊程序，沿用 Monitor mutex 協調切換。新版 Host 的操作鎖排除已開始的新版匯出、驗證或診斷，下載鎖涵蓋新版 Downloader 使用 Bridge 的下載。舊版或外部程序可能不遵守這些鎖，請先確實停止它們。
+- 「Bridge 連線檢查」會等待約 45 秒。Chrome 要保持開啟，Extension 約每 30 秒輪詢一次。只有收到符合本次 nonce 的回覆才顯示連線成功。此能力從 Extension `0.2.0` 開始。若偵測舊版或逾時，請在 `chrome://extensions` 確認已啟用並重新載入本目錄的新版 Extension，再試一次。
+- 診斷使用獨立 `data/bridge-diagnostic/` 暫存狀態與短效 nonce，成功、拒絕或逾時均不碰 Cookie 檔和 export 請求。新版 Extension 的能力欄位與舊版 Host 的 hello 相容。診斷連線結果只代表 Extension／Host 本機通訊，登入與 Premium 仍由下載流程各自驗證。
 
 ## 匯出
 

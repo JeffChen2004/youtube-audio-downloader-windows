@@ -31,6 +31,8 @@ $payload = @(
     'YoutubeAudioDownloader.ps1'
     'DownloaderGuiLayout.ps1'
     'DownloaderGuiWork.ps1'
+    'CookieBridgeManagement.ps1'
+    'CookieBridgeGui.ps1'
     'DownloaderGuiStyle.ps1'
     'PlaylistTracker.ps1'
     'PlaylistTrackerBackup.ps1'

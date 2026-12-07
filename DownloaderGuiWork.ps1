@@ -27,7 +27,7 @@ function Resolve-SingleDownloadUrl([string]$Text) {
 function Update-GuiDownloadAdmission {
     $busy = $null -ne $Script:GuiDownloadCoordinator.Work
     foreach ($control in @($probeButton,$trackAddButton,$maintenanceImport,$maintenanceExport,
-        $taskApplyButton,$taskRemoveButton,$taskRunNowButton,$taskRefreshButton,$updateButton)) {
+        $taskApplyButton,$taskRemoveButton,$taskRunNowButton,$taskRefreshButton,$updateButton,$cookieBridgeManage)) {
         $control.Enabled = -not $busy
     }
     $startButton.Enabled = -not $busy -and -not (Test-MusicRenamerGuiBusy $Script:RenamerGuiSession)

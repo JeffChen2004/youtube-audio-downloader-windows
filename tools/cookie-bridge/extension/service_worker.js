@@ -46,6 +46,7 @@ async function pollNativeHost() {
   activeExport = new Promise((resolve) => {
     let finished = false;
     let port;
+    let exchange = null;
     const finish = (result) => {
       if (finished) return;
       finished = true;
@@ -58,11 +59,29 @@ async function pollNativeHost() {
     try {
       port = chrome.runtime.connectNative(HOST_NAME);
       port.onMessage.addListener(async (message) => {
+        if (message?.type === "diagnostic_request") {
+          if (exchange || !/^[a-f0-9]{64}$/.test(message.nonce || "")) {
+            finish({ ok: false, status: "diagnostic request rejected" });
+            return;
+          }
+          exchange = "diagnostic";
+          port.postMessage({ type: "diagnostic_ack", nonce: message.nonce });
+          return;
+        }
+        if (message?.type === "diagnostic_result") {
+          finish({ ok: exchange === "diagnostic" && message.success === true, status: "bridge diagnostic finished" });
+          return;
+        }
         if (message?.type === "no_request") {
           finish({ ok: true, status: "no export requested" });
           return;
         }
         if (message?.type === "export_request") {
+          if (exchange) {
+            finish({ ok: false, status: "unexpected export request" });
+            return;
+          }
+          exchange = "export";
           try {
             const cookies = await collectAllowedCookies();
             port.postMessage({
@@ -82,7 +101,8 @@ async function pollNativeHost() {
       port.onDisconnect.addListener(() => {
         if (!finished) finish({ ok: false, status: "native host disconnected" });
       });
-      port.postMessage({ type: "hello", version: 1 });
+      // Legacy hosts ignore the additional capability and keep their export flow.
+      port.postMessage({ type: "hello", version: 1, diagnosticVersion: 1 });
     } catch (_) {
       finish({ ok: false, status: "native host unavailable" });
     }

@@ -1,16 +1,16 @@
 # Downloader 私人 Portable
 
-將整個候選目錄放在目前帳號可寫入的位置，雙擊 `YouTubeAudioDownloader.exe`。Launcher 使用 Windows 內建 PowerShell 5.1，平常只顯示 Downloader GUI，啟動錯誤可改用同目錄的 `啟動下載器.cmd` 查看主控台。Execution Policy 參數只套用到當次 PowerShell 行程，沿用 CMD 入口的行為，仍受群組原則約束。一般啟動使用目前帳號即可。
+日常可維持使用 Source checkout。私人 Portable 用於穩定版本保存、換機及備用。將完整 ZIP 解壓至目前帳號可寫入的新目錄，雙擊 `YouTubeAudioDownloader.exe`。Launcher 使用 Windows 內建 PowerShell 5.1，平常只顯示 Downloader GUI，啟動錯誤可改用同目錄的 `啟動下載器.cmd` 查看主控台。Execution Policy 參數只套用到當次 PowerShell 行程，仍受群組原則約束。
 
 ## 首次使用
 
 - 在「工具與維護 → 版本與依賴」查看實際狀態。yt-dlp、FFmpeg／FFprobe、Deno 與 bgutil provider/plugin 會按需取得，首次取得 bgutil provider 需要 PATH 上有 Git。FFmpeg 與 FFprobe 從同一壓縮檔取得，已有的執行檔會保留。保留來源模式明確載入包內 Metadata plugin 與產品修補後的 bgutil plugin。啟動 GUI 本身可以在沒有 Git checkout 和這些下載依賴的情況下使用。
-- 確認下載位置及登入方式。預設 Chrome Cookie Bridge 需在目標 Chrome profile 手動載入候選版中的 extension，並以目前使用者註冊該目錄的 host。步驟見 [Cookie Bridge](../tools/cookie-bridge/README.md)。其他登入方式依 [使用說明](../README.md)。
+- 確認下載位置及登入方式。Phase 7 私人 ZIP 包含 Cookie Bridge 管理與 Extension `0.2.0`。從「工具與維護 → Cookie Bridge 管理」開啟 Extension 資料夾，在目標 Chrome profile 手動載入，回到管理視窗確認註冊與握手。舊 Phase 6D ZIP 的 Bridge 設定依其包內手冊。步驟見 [Cookie Bridge](../tools/cookie-bridge/README.md)。其他登入方式依 [使用說明](../README.md)。
 - Music Renamer 為選用功能。到「工具與維護」指定已核對來源的獨立 `MusicRenamer.exe`，或指定具有專屬環境的 Source checkout。
 
 ## 單支影片實測
 
-1. 若這個安裝目錄尚未設定 Cookie Bridge，先在使用中的 Chrome profile 載入 `tools\cookie-bridge\extension`，再從安裝根目錄執行 `.\tools\cookie-bridge\dist\cookie-bridge.exe install`。這會把目前 Windows 帳號的 Downloader Native Messaging host 指向此安裝目錄。同一帳號內舊版原有的 host 指向會被取代，切回舊版時個別重新註冊。已載入同一 extension ID 時，先核對已載入的位置。保留 Chrome 執行，並確認該 profile 已登入符合保留來源模式要求的 YouTube Premium 帳號。
+1. 在使用中的 Chrome profile 手動載入或重新載入本安裝目錄的 extension，從「Cookie Bridge 管理」核對 Host。若指向其他版本，先結束舊版與相關作業，再確認重新註冊。切換會影響同帳號的其他安裝。保持 Chrome 開啟，完成「Bridge 連線檢查」。後續保留來源下載仍需本人登入符合需求的 YouTube Premium 帳號。
 2. 雙擊 `YouTubeAudioDownloader.exe`，使用有權下載及保存的單支影片，取消「下載整份播放清單」，選「保留來源最佳品質」與「Chrome Cookie Bridge」。貼上含明確影片 ID 的網址，例如影片的分享網址或 `watch?v=…`。單支模式會排除清單參數，純播放清單網址須勾選整份下載。將輸出指定到全新的空測試資料夾。
 3. 開始後，依賴取得、確認登入、啟動 Provider 與下載會分別顯示狀態。可切換四頁，下載行程啟動後可暫停與繼續。「結束下載」和關窗都會要求取消，並等待進行中的步驟釋放程序與鎖。Cookie Bridge 會依既有逾時及收尾契約結束。工作完成後記錄計數，再從下載頁開啟 Music Renamer，確認資料夾與初始「尚無預覽」。
 4. 只記錄以下核對欄位。GUI 完整執行紀錄留在本機檢查，分享時請使用手動摘要。Cookie、Token、下載簽章 URL、完整命令列及認證診斷原文均排除。
@@ -40,7 +40,7 @@
 
 直接覆蓋式解壓可能混用新舊程式或留下失效的機器路徑。先完成上述檢查再切換。
 
-從測試候選版切換時，保留候選目錄與既有輸出原位。將正式 ZIP 解壓到新的日常使用目錄，重新指定獨立的下載位置。只有需要使用的 Tracker 才從備份匯入。原本獨立安放的 Renamer EXE 若仍位於有效路徑，可沿用同一使用者的 APPDATA 設定。
+切換安裝位置時，可保留舊目錄與既有輸出原位。將正式 ZIP 解壓到新目錄，重新指定下載位置。只有需要使用的 Tracker 才從備份匯入。Renamer EXE 若仍位於有效路徑，可沿用同一使用者的 APPDATA 設定。回退前先停止新位置的工作，保留兩邊資料，再核對舊位置及共用偏好與機器設定。
 
 ## 從來源建置
 
@@ -54,6 +54,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\packaging\Build-Privat
 
 `Manifest.json` 含發行目錄內每個其他檔案的相對路徑、位元組數與 SHA-256。Manifest 本身可由外部證據另記雜湊。它涵蓋初始候選檔案，使用中產生的資料應另行管理。建置失敗時保留部分輸出以便診斷，請以全新路徑重試。
 
-## Phase 6 驗收邊界
+## 驗收邊界
 
-使用者已通過真實 Premium 下載及單支複驗。隔離測試另覆蓋 Renamer 交接、背景下載的 UI 回應性與程序收尾。yt-dlp EJS 實際求解、來源音訊封包逐位元比對、Clean Windows 與高 DPI 尚待驗證。此交付供私人使用，公開 Binary 分發需另行審查。Phase 7 將處理換機與升級驗收。
+Phase 6 使用者已通過真實 Premium 下載及單支複驗。Phase 7 使用者已在 Portable 候選版與 Source 驗證 Bridge 管理與真實 Chrome 握手。移轉驗收在同一 Windows 主機的隔離環境覆蓋 Tracker／Archive 還原、Renamer 命名資料匯入與新路徑交接。yt-dlp EJS 實際求解、來源音訊封包逐位元比對、Clean Windows 與高 DPI 尚待驗證。此交付供私人使用，公開 Binary 分發需另行審查。

@@ -208,18 +208,27 @@ function Get-DownloaderAuthLabel([string]$Mode) {
     }
 }
 
-function Show-DownloaderConfirmation($Owner, [string]$Title, [string]$Message, [string]$Action, [string]$Kind = 'primary') {
+function Show-DownloaderConfirmation($Owner, [string]$Title, [string]$Message, [string]$Action, [string]$Kind = 'primary', [switch]$LongMessage) {
     $dialog = [Windows.Forms.Form]@{
         Text=$Title; StartPosition='CenterParent'; ClientSize=[Drawing.Size]::new(440,154)
         MinimumSize=[Drawing.Size]::new(440,190); Font=$Owner.Font; ShowInTaskbar=$false
         FormBorderStyle='FixedDialog'; MaximizeBox=$false; MinimizeBox=$false; AutoScaleMode='Font'
     }
+    if ($LongMessage) { $dialog.ClientSize=[Drawing.Size]::new(690,340) }
     try {
         $layout = New-DownloaderTable 1 14
         $dialog.Controls.Add($layout)
-        $label = New-DownloaderLabel $Message
-        $label.MaximumSize=[Drawing.Size]::new(410,0)
-        Add-DownloaderRow $layout $label 100
+        if ($LongMessage) {
+            $detail = [Windows.Forms.TextBox]@{
+                Text=$Message; Dock='Fill'; Multiline=$true; ReadOnly=$true; ScrollBars='Vertical'
+                AccessibleName='確認內容'
+            }
+            Add-DownloaderRow $layout $detail 100
+        } else {
+            $label = New-DownloaderLabel $Message
+            $label.MaximumSize=[Drawing.Size]::new(410,0)
+            Add-DownloaderRow $layout $label 100
+        }
         $confirm = New-DownloaderButton $Action $Kind
         $confirm.DialogResult='OK'
         $cancel = New-DownloaderButton '取消'

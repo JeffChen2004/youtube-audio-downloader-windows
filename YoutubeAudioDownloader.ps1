@@ -362,6 +362,17 @@ function Publish-DownloadWorkerStatus([string]$State, $Statistics, [string]$Resu
     $Script:GuiDownloadWorker.Events.Enqueue(@{ Kind='Status'; State=$State; Statistics=$Statistics; Result=$Result })
 }
 
+function Enter-CookieBridgeDownloadLease {
+    if ($env:LOCALAPPDATA -notmatch '^[a-zA-Z]:[\\/]') { throw '無法確認 Cookie Bridge 使用鎖位置。' }
+    $directory = Join-Path $env:LOCALAPPDATA 'YouTube Audio Downloader'
+    [void][IO.Directory]::CreateDirectory($directory)
+    try {
+        return [IO.File]::Open((Join-Path $directory 'cookie-bridge-download.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    } catch [IO.IOException] {
+        throw 'Cookie Bridge 正在使用或切換，請在其他作業完成後重試。'
+    }
+}
+
 # ProcessStartInfo.ArgumentList only exists in PowerShell 7/.NET Core.  This
 # quotes an argument according to the Windows command-line parsing rules so the
 # tool also runs on the Windows-built-in PowerShell 5.1.
@@ -810,7 +821,10 @@ function Add-YtDlpAccessArguments([System.Collections.Generic.List[string]]$Argu
 
 function Get-ProbeCredentialContext {
     $requirePremium = $qualityModeBox.SelectedItem -eq '保留來源最佳品質'
-    return Resolve-AuthenticationContext $urlBox.Text.Trim() $requirePremium $true
+    $selected = Get-SelectedAuthenticationContext
+    $lease = if ($selected.Mode -eq 'CookieBridge') { Enter-CookieBridgeDownloadLease }
+    try { return Resolve-AuthenticationContextValue $selected $urlBox.Text.Trim() $requirePremium $true }
+    finally { if ($lease) { $lease.Dispose() } }
 }
 
 function Add-ProbeAccessArguments([System.Collections.Generic.List[string]]$ArgumentList, $Authentication, [string]$DenoPath) {
@@ -1726,6 +1740,7 @@ function Complete-DownloadSession($Context) {
         Close-DownloadJob
         if ($Context.YtDlpLease) { Exit-YtDlpUse $Context.YtDlpLease }
         if ($Context.ProviderSession) { Stop-PoTokenProvider }
+        if ($Context.BridgeLease) { $Context.BridgeLease.Dispose() }
         Write-DownloadSummary $Context.Statistics $Script:DownloadCancelled $processFailed $Context.PlaylistRequested
         $jobProjection = Get-DownloadJobProjection $Context.Statistics $Script:DownloadCancelled $processFailed
         if ($Script:GuiDownloadWorker) { Publish-DownloadWorkerStatus 'Idle' $Context.Statistics $jobProjection.status }
@@ -1822,6 +1837,7 @@ function Start-Download {
 
     $providerSession = $null
     $ytDlpLease = $null
+    $bridgeLease = $null
     $downloadStatistics = New-DownloadStatistics
     $downloadStatistics.IsTracker = [bool]$TrackerConfiguration
     $Script:DownloadCancelled = $false
@@ -1854,6 +1870,7 @@ function Start-Download {
         # item in the same playlist then reuses the resulting cookie file.
         Publish-DownloadWorkerStatus 'Authenticating' $downloadStatistics
         $selectedAuthentication = if ($TrackerConfiguration) { Get-TrackedPlaylistAuthenticationContext $TrackerConfiguration } elseif ($Request) { $Request.Authentication } else { Get-SelectedAuthenticationContext }
+        if ($selectedAuthentication.Mode -eq 'CookieBridge') { $bridgeLease = Enter-CookieBridgeDownloadLease }
         $authentication = Resolve-AuthenticationContextValue $selectedAuthentication $url $preserveSource $true
         Assert-DownloadNotCancelled
         Add-YtDlpAccessArguments $args $authentication
@@ -1999,6 +2016,7 @@ function Start-Download {
             TrackerArchivePath = $TrackerArchivePath
             TrackerLease = $TrackerLease
             YtDlpLease = $ytDlpLease
+            BridgeLease = $bridgeLease
             NextHealthCheck = (Get-Date).AddSeconds(5)
             RetryAt = $null
             HealthRequest = $null
@@ -2041,6 +2059,7 @@ function Start-Download {
         if (($TrackerLease -or $ytDlpLease) -and $Script:ActiveProcess) { $Script:ActiveProcess.WaitForExit() }
         if ($ytDlpLease) { Exit-YtDlpUse $ytDlpLease; $ytDlpLease = $null }
         if ($providerSession) { Stop-PoTokenProvider }
+        if ($bridgeLease) { $bridgeLease.Dispose(); $bridgeLease = $null }
         $Script:ActiveProcess = $null
         $Script:SuspendedDownloadPids = @()
         $Script:DownloadContext = $null
@@ -2066,6 +2085,7 @@ function Start-Download {
             Start-NextTrackedPlaylistCheck
         }
     } finally {
+        if ($bridgeLease -and $Script:DownloadContext.BridgeLease -ne $bridgeLease) { $bridgeLease.Dispose() }
         if ($ytDlpLease -and $Script:DownloadContext.YtDlpLease -ne $ytDlpLease) {
             Exit-YtDlpUse $ytDlpLease -Uncertain:($loggedProcess.Started -and -not $loggedProcess.Process.HasExited)
         }
@@ -2173,6 +2193,7 @@ $form = [System.Windows.Forms.Form]@{
 . (Join-Path $AppRoot 'DownloaderGuiStyle.ps1')
 . (Join-Path $AppRoot 'DownloaderGuiLayout.ps1')
 . (Join-Path $AppRoot 'DownloaderGuiWork.ps1')
+. (Join-Path $AppRoot 'CookieBridgeGui.ps1')
 $Script:GuiDownloadCoordinator = @{ Work=$null; Closing=$false; Auxiliary=$false; Result=''; Statistics=$null }
 
 function Format-TrackerDate([object]$Value) {
@@ -2507,6 +2528,7 @@ Initialize-MusicRenamerFolderHandoff $renamerFolderButton $renamerFolderStatus $
 . (Join-Path $AppRoot 'YtDlpVersionGui.ps1')
 Initialize-YtDlpVersionGui $form
 $updateButton.Add_Click({ Show-YtDlpVersionWindow })
+$cookieBridgeManage.Add_Click({ Show-CookieBridgeManagement })
 $trackAddButton.Add_Click({
     if ($Script:GuiDownloadCoordinator.Work -or $Script:GuiDownloadCoordinator.Auxiliary) { return }
     $Script:GuiDownloadCoordinator.Auxiliary = $true

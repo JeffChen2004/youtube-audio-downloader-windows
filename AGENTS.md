@@ -11,6 +11,7 @@
 
 - When GUI acceptance is in scope, independently use an authorized isolated environment, operate the actual GUI, and preserve evidence. Keep native GUI acceptance, automated regression, and unverified cases distinct; ask the user only for steps that cannot be completed safely with available tools and authority.
 - Match verification to the scope and risk. Reuse existing evidence only when the reviewed bytes and relevant conditions are unchanged; prefer focused regression and targeted re-review for small changes.
+- If a change affects a compiled component used by a source checkout, verify the binary that checkout actually runs. Stop relevant processes before rebuilding. A successful Portable build verifies its output, while Host registration, Extension loading and scheduled-task changes remain explicit operations.
 - Bound intermittent or hard-to-reproduce investigations with a defined scope and stopping conditions. Use retries for specific hypotheses, and leave an issue unresolved when evidence shows only non-reproduction. Autonomous acceptance does not expand authority for Git, system settings, dependencies, real user data, or publication.
 
 ## Authentication and download contract
@@ -69,4 +70,5 @@
 - Coordinate managed yt-dlp invocations with the per-executable lease. When both locks are needed, acquire Tracker state before the yt-dlp lease. See `docs/yt-dlp-version-management.md` for publication, cancellation, and interrupted-operation handling.
 - Do not treat the runtime availability of a particular development machine as a repository invariant.
 - Never log or commit Cookie values, PO Token values, browser session material, or authentication state.
+- Cookie Bridge management requires explicit confirmation before changing the current-user host. Treat registry lookups as routing evidence and a matched Native Messaging challenge as connection evidence. Keep the diagnostic protocol and files separate from Cookie export, and preserve download/Bridge/Monitor coordination and legacy compatibility.
 - Downloaded media, runtime binaries, tracker runtime state, archives, and other generated runtime artifacts must not be accidentally committed.

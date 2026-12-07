@@ -18,6 +18,7 @@ namespace YouTubeCookieBridge
         private const string HostName = "com.youtube_audio_downloader.cookie_bridge";
         private const string DefaultExtensionId = "fijankghajiibgecbhcplneaebaijgma";
         private const int MaxNativeMessageBytes = 16 * 1024 * 1024;
+        private const string RegistryPath = @"Software\Google\Chrome\NativeMessagingHosts\" + HostName;
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = MaxNativeMessageBytes };
 
         private sealed class BridgePaths
@@ -30,6 +31,7 @@ namespace YouTubeCookieBridge
             public string ResultFile;
             public string ConfigFile;
             public string HostManifestFile;
+            public string DiagnosticDirectory;
         }
 
         private sealed class CookieRecord
@@ -58,9 +60,28 @@ namespace YouTubeCookieBridge
                 }
 
                 string command = args[0].ToLowerInvariant();
-                if (command == "install") return Install(args.Skip(1).ToArray());
-                if (command == "export") return Export(args.Skip(1).ToArray());
-                if (command == "validate") return Validate(args.Skip(1).ToArray());
+                if (command == "management-probe")
+                {
+                    Console.WriteLine("cookie-bridge-management-v1");
+                    return 0;
+                }
+                if (command == "install" || command == "diagnose")
+                {
+                    using (EnterLease("download"))
+                    using (EnterLease("operation"))
+                    {
+                        if (command == "install") return Install(args.Skip(1).ToArray());
+                        return Diagnose(args.Skip(1).ToArray());
+                    }
+                }
+                if (command == "export" || command == "validate")
+                {
+                    using (EnterLease("operation"))
+                    {
+                        if (command == "export") return Export(args.Skip(1).ToArray());
+                        return Validate(args.Skip(1).ToArray());
+                    }
+                }
                 if (command == "status") return Status();
                 if (command == "self-test") return SelfTest();
                 PrintHelp();
@@ -71,7 +92,7 @@ namespace YouTubeCookieBridge
                 if (nativeMode)
                     Console.Error.WriteLine("Cookie bridge host failed: " + SafeError(ex));
                 else
-                    Console.Error.WriteLine("Cookie export failed: " + SafeError(ex));
+                    Console.Error.WriteLine("Cookie Bridge command failed: " + SafeError(ex));
                 return 1;
             }
         }
@@ -83,6 +104,7 @@ namespace YouTubeCookieBridge
             Console.WriteLine("  cookie-bridge export [--timeout 120]");
             Console.WriteLine("  cookie-bridge validate --url URL [--yt-dlp PATH] [--require-premium]");
             Console.WriteLine("  cookie-bridge status");
+            Console.WriteLine("  cookie-bridge diagnose [--timeout 45]");
             Console.WriteLine("  cookie-bridge self-test");
         }
 
@@ -120,11 +142,42 @@ namespace YouTubeCookieBridge
                 RequestClaimFile = Path.Combine(auth, "cookie-export-request.processing.json"),
                 ResultFile = Path.Combine(auth, "cookie-export-result.json"),
                 ConfigFile = Path.Combine(auth, "cookie-bridge-config.json"),
-                HostManifestFile = Path.Combine(auth, HostName + ".json")
+                HostManifestFile = Path.Combine(auth, HostName + ".json"),
+                DiagnosticDirectory = Path.Combine(Path.GetFullPath(root), "data", "bridge-diagnostic")
             };
         }
 
+        private static FileStream EnterLease(string operation)
+        {
+            string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (String.IsNullOrWhiteSpace(local) || !Path.IsPathRooted(local))
+                throw new InvalidOperationException("LOCALAPPDATA is required for Bridge coordination.");
+            string directory = Path.Combine(local, "YouTube Audio Downloader");
+            Directory.CreateDirectory(directory);
+            try
+            {
+                return File.Open(Path.Combine(directory, "cookie-bridge-" + operation + ".lock"),
+                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                throw new InvalidOperationException("Cookie Bridge is busy or its coordination lock is unavailable.");
+            }
+        }
+
         private static int Install(string[] args)
+        {
+            return InstallCore(args, manifest =>
+            {
+                // Chrome looks at the 32-bit view first. HKCU can be shared
+                // across views, but specify the preferred view explicitly.
+                using (RegistryKey user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry32))
+                using (RegistryKey key = user.CreateSubKey(RegistryPath))
+                    key.SetValue(null, manifest, RegistryValueKind.String);
+            });
+        }
+
+        private static int InstallCore(string[] args, Action<string> publishRegistration)
         {
             BridgePaths paths = GetPaths();
             string extensionId = GetOption(args, "--extension-id", DefaultExtensionId).ToLowerInvariant();
@@ -151,8 +204,7 @@ namespace YouTubeCookieBridge
                 { "allowed_origins", new object[] { "chrome-extension://" + extensionId + "/" } }
             });
 
-            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Google\Chrome\NativeMessagingHosts\" + HostName))
-                key.SetValue(null, paths.HostManifestFile, RegistryValueKind.String);
+            publishRegistration(paths.HostManifestFile);
 
             Console.WriteLine("Cookie Bridge installed");
             Console.WriteLine("Extension ID: " + extensionId);
@@ -321,23 +373,103 @@ namespace YouTubeCookieBridge
             return 0;
         }
 
+        private static int Diagnose(string[] args)
+        {
+            BridgePaths paths = GetPaths();
+            int seconds;
+            if (!Int32.TryParse(GetOption(args, "--timeout", "45"), out seconds) || seconds < 1 || seconds > 90)
+                throw new ArgumentException("diagnostic timeout must be between 1 and 90 seconds");
+            EnsureSecureDirectory(paths.DiagnosticDirectory);
+            string request = Path.Combine(paths.DiagnosticDirectory, "request.json");
+            string result = Path.Combine(paths.DiagnosticDirectory, "result.json");
+            string legacy = Path.Combine(paths.DiagnosticDirectory, "legacy.json");
+            string nonce = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            DateTime expires = DateTime.UtcNow.AddSeconds(seconds);
+            bool sawLegacy = false;
+            try
+            {
+                WriteJsonAtomic(request, new Dictionary<string, object>
+                {
+                    { "purpose", "bridge-diagnostic-v1" }, { "nonce", nonce }, { "expiresUtc", expires.ToString("o") }
+                });
+                while (DateTime.UtcNow < expires)
+                {
+                    var reply = TryReadJson(result);
+                    if (reply != null && GetString(reply, "nonce") == nonce)
+                    {
+                        Console.WriteLine("diagnostic-connected");
+                        return 0;
+                    }
+                    var observed = TryReadJson(legacy);
+                    sawLegacy |= observed != null && GetString(observed, "nonce") == nonce;
+                    Thread.Sleep(150);
+                }
+                Console.WriteLine(sawLegacy ? "diagnostic-extension-too-old" : "diagnostic-timeout");
+                return sawLegacy ? 9 : 8;
+            }
+            finally
+            {
+                TryDelete(request);
+                TryDelete(result);
+                TryDelete(legacy);
+            }
+        }
+
+        private static bool TryHandleDiagnostic(BridgePaths paths, Dictionary<string, object> hello, string origin)
+        {
+            string request = Path.Combine(paths.DiagnosticDirectory, "request.json");
+            var pending = TryReadJson(request);
+            if (pending == null || GetString(pending, "purpose") != "bridge-diagnostic-v1")
+                return false;
+            string nonce = GetString(pending, "nonce");
+            DateTime expires;
+            if (nonce.Length != 64 || !DateTime.TryParse(GetString(pending, "expiresUtc"), null,
+                DateTimeStyles.RoundtripKind, out expires) || expires.ToUniversalTime() <= DateTime.UtcNow)
+                return false;
+            if (!String.Equals(origin, "chrome-extension://" + DefaultExtensionId + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                WriteNativeMessage(new Dictionary<string, object> { { "type", "no_request" } });
+                return true;
+            }
+            if (GetString(hello, "diagnosticVersion") != "1")
+            {
+                WriteJsonAtomic(Path.Combine(paths.DiagnosticDirectory, "legacy.json"), new Dictionary<string, object> { { "nonce", nonce } });
+                WriteNativeMessage(new Dictionary<string, object> { { "type", "no_request" } });
+                return true;
+            }
+            WriteNativeMessage(new Dictionary<string, object> { { "type", "diagnostic_request" }, { "nonce", nonce } });
+            var ack = ReadNativeMessage();
+            if (ack == null || GetString(ack, "type") != "diagnostic_ack" || GetString(ack, "nonce") != nonce ||
+                DateTime.UtcNow >= expires.ToUniversalTime())
+                throw new InvalidDataException("Diagnostic acknowledgement rejected.");
+            var current = TryReadJson(request);
+            if (current == null || GetString(current, "nonce") != nonce)
+                throw new InvalidDataException("Diagnostic request is no longer active.");
+            WriteJsonAtomic(Path.Combine(paths.DiagnosticDirectory, "result.json"), new Dictionary<string, object> { { "nonce", nonce } });
+            WriteNativeMessage(new Dictionary<string, object> { { "type", "diagnostic_result" }, { "success", true } });
+            return true;
+        }
+
         private static int RunNativeHost(string[] args)
         {
             BridgePaths paths = GetPaths();
+            Dictionary<string, object> config = ReadJson(paths.ConfigFile);
+            string extensionId = GetString(config, "extensionId");
+            string expectedOrigin = "chrome-extension://" + extensionId + "/";
+            if (!IsValidExtensionId(extensionId) || !String.Equals(args[0], expectedOrigin, StringComparison.OrdinalIgnoreCase))
+            {
+                WriteNativeMessage(new Dictionary<string, object> { { "type", "result" }, { "success", false }, { "message", "extension origin rejected" } });
+                return 5;
+            }
+            Dictionary<string, object> hello = ReadNativeMessage();
+            if (hello == null || GetString(hello, "type") != "hello" || GetString(hello, "version") != "1")
+                throw new InvalidDataException("Expected extension hello message.");
+            // Diagnostic parsing, source/nonce rejection and failures stay
+            // outside export cleanup and never access the Cookie file.
+            if (TryHandleDiagnostic(paths, hello, args[0])) return 0;
+            bool claimed = false;
             try
             {
-                Dictionary<string, object> config = ReadJson(paths.ConfigFile);
-                string expectedOrigin = "chrome-extension://" + GetString(config, "extensionId") + "/";
-                if (!String.Equals(args[0], expectedOrigin, StringComparison.OrdinalIgnoreCase))
-                {
-                    WriteNativeMessage(new Dictionary<string, object> { { "type", "result" }, { "success", false }, { "message", "extension origin rejected" } });
-                    return 5;
-                }
-
-                Dictionary<string, object> hello = ReadNativeMessage();
-                if (hello == null || !String.Equals(GetString(hello, "type"), "hello", StringComparison.Ordinal))
-                    throw new InvalidDataException("Expected extension hello message.");
-
                 if (!File.Exists(paths.RequestFile))
                 {
                     WriteNativeMessage(new Dictionary<string, object> { { "type", "no_request" } });
@@ -346,6 +478,7 @@ namespace YouTubeCookieBridge
                 try
                 {
                     File.Move(paths.RequestFile, paths.RequestClaimFile);
+                    claimed = true;
                 }
                 catch (IOException)
                 {
@@ -386,6 +519,7 @@ namespace YouTubeCookieBridge
             }
             catch (Exception ex)
             {
+                if (!claimed) throw;
                 TryDelete(paths.CookieFile);
                 Dictionary<string, object> request = TryReadJson(paths.RequestClaimFile) ?? TryReadJson(paths.RequestFile);
                 string requestId = request == null ? "" : GetString(request, "requestId");

@@ -2,6 +2,10 @@
 
 ## Current Work
 
+- **已確認事實**：Phase 7C 為工程收尾，沿用 Phase 7A 使用者複驗與 Phase 7B 隔離移轉證據。Source checkout 為日常使用位置，私人 ZIP 用於版本保存、換機與備用。
+- **已確認事實**：Phase 7B 完成 Source 至新 Portable 的隔離移轉驗收。日常維持 Source checkout，私人 ZIP 用於版本保存、換機與備用。Tracker／Archive 和 Renamer 命名資料各自匯出還原，其他偏好、媒體與機器設定各自保存或重設。
+- **已確認事實**：Phase 7A 新增 Cookie Bridge 管理。維護頁提供註冊查找、Host 路徑確認、Extension 資料夾及無 Cookie 診斷。GUI 背景工作與登錄解析分別在 `CookieBridgeGui.ps1` 與 `CookieBridgeManagement.ps1`。
+- **已確認事實**：Phase 7A Source checkout 的 ignored Host 初次檢查可執行，但未支援管理探測。已用 `tools/cookie-bridge/build.ps1` 在日常目錄重建，舊 EXE 另存備份。管理視窗分辨缺檔、舊版與探測失敗，並依 Source 或 Portable 提示處置方式。
 - **已確認事實**：Phase 6D 收尾私人 Portable。正式組裝用 `packaging/Build-PrivatePortable.ps1 -RequireCleanCommit`，輕量 Launcher 使用 Windows PowerShell 5.1。首用設定、檔案清單與升級契約見 [私人 Portable](private-portable.md)。
 - **使用者驗收**：Phase 6C 最後一輪真實單支 Premium 下載確認成功 1、失敗 0、實際輸出 1 檔。依賴取得、認證、Provider 啟動及下載期間均可操作 GUI，切頁、查看日誌、移動及縮放均正常。
 - **已確認事實**：Phase 5 WinForms 左側導覽包含「下載音訊」、「播放清單」、「自動追蹤」及「工具與維護」。切換頁面保留控制項與執行狀態。下載頁分開顯示設定與工作狀態，可收合完整紀錄，並提供暫停、繼續及確認結束操作。證據為 `DownloaderGuiLayout.ps1` 與 `YoutubeAudioDownloader.ps1`。
@@ -10,6 +14,7 @@
 
 ## Recent Decisions
 
+- **已確認事實**：連線須有正確來源及短效 nonce 的 Native Messaging 往返。登錄與執行檔探測只確認設定及可執行性。診斷與匯出各有自己的狀態，Chrome 權限維持固定。切換須明確確認及重讀，先停止未採用新版協調鎖的其他安裝。見 [Bridge 契約](../tools/cookie-bridge/README.md)。
 - **已確認事實**：未儲存主題偏好時使用深色，左側底部可切換主題，保留於目前 checkout 的 `data/gui-theme.txt`。一般下載初始選擇 Chrome Cookie Bridge，啟動時不匯出 Cookie。既有 Tracker 認證設定維持原值，匯入仍須明確選擇認證。證據為 `DownloaderGuiStyle.ps1`、`DownloaderGuiLayout.ps1`、`PlaylistTrackerBackupGui.ps1`。
 - **已確認事實**：ZIP v1 支援 Tracker 可移轉設定、歷史時間戳和原始 yt-dlp Archive，並以 SHA-256 驗證各項內容。孤立 Archive、空 Archive 和缺少 Archive 的 Tracker 各自保留原狀。備份排除媒體、登入資料、認證設定、舊下載路徑和排程，ZIP 本身未加密。證據為 `PlaylistTrackerBackup.ps1` 與 [格式契約](tracker-backup.md)。
 - **已確認事實**：匯入前驗證 ZIP 並顯示唯讀預覽，確認時重驗預覽指紋。使用者逐項指定既存絕對下載路徑及認證方式。新 Tracker 預設停用，Windows 排程不會自動重建。Archive 記錄不代表媒體仍存在。證據為 `PlaylistTrackerBackupGui.ps1` 與 `Import-TrackerBackup`。
@@ -23,6 +28,10 @@
 
 ## Repository Health
 
+- **歷史紀錄**：Phase 7B 的合成 Tracker ZIP 由正式 Phase 6D ZIP 解壓出的資料層還原。Archive SHA-256 一致，Tracker 保留可攜設定並停用。同帳號 Source／Portable 共用 Renamer 路徑，重設後由 Portable 的交接入口啟動實際 EXE，傳入新路徑。Renamer 原生視窗把 Source 匯出的命名資料寫入空 Catalog，獨立 GUI 設定未被匯入。
+- **歷史紀錄**：Phase 7A Source Host 重建後通過 self-test、`management-probe` 及 Windows PowerShell 5.1 管理定向測試 28 項。Portable 候選版 Manifest 所列 34 檔通過核對。
+- **使用者驗收**：Phase 7A Portable 六項與 Source 四項複驗全部通過，包含正式 Chrome 握手與 GUI Host 註冊。日常使用已切回 Source checkout。Phase 7B 未操作正式登錄或 Chrome。
+- **歷史紀錄**：Phase 7A Extension 合成瀏覽器環境 3 項、實際 Host 的 framing／nonce／legacy／timeout／匯出與驗證合成測試通過。
 - **歷史紀錄**：Phase 6B 候選版通過 Manifest、Cookie Bridge self-test、原生 Launcher、持久化、依賴狀態與 Headless／Monitor 抽驗。
 - **歷史紀錄**：Phase 6C 通過 Lean 41、Renamer B2 88、Portable Dependencies 12、Accounting，以及合成 WinForms 的四階段導覽、移動／縮放、暫停／繼續／取消、失敗復原及程序與鎖收尾。較早一輪真實 Premium 工作輸出兩個 774 Opus，唯讀確認兩檔能完整解碼、具來源標記與 JPEG 附圖。單支範圍修正後的真實複驗另由使用者完成。
 - **歷史紀錄**：Phase 6A B2 定向回歸通過 88 項。隔離原生驗收使用雜湊核對後的私人 Portable EXE，涵蓋首次設定／取消、重啟持久化、中文空白資料夾、未自動掃描或改名、互斥、結束恢復、Downloader 關閉後 Renamer 存活、失效路徑重新指定及 Source checkout 相容性。
@@ -35,9 +44,10 @@
 
 ## Git / Release State
 
+- **交付識別**：Phase 7 基準為 `c9b47857b29e45976f41d0c57e45f92881b69762`。收尾提交以 `feat(cookie-bridge): add management UI and deployment diagnostics` 識別。私人套件的實際乾淨提交見包內 `build-info.json`，同步、雜湊及原生 smoke 結果見包外交付紀錄。Phase 6D 正式 ZIP 保留。
 - **已確認事實**：Phase 6 基準為 `782398d89283926cbb0a82113869345344d64eea`。收尾前已核對 GitHub origin 的 `main` 在同一基準。包括本文的收尾 commit 以本地 `git log` 查閱，工作樹與 staging 狀態以 `git status` 查閱。
 - **交付契約**：對應來源 commit 與 clean 狀態見私人 ZIP 的 `build-info.json`。Manifest 列出程式檔、授權及文件。既有本地 tag `music-renamer-integration-2026-10-08` 與本次 ZIP 無關。
 
 ## Next Likely Step
 
-- **下一階段**：Phase 7 換機與升級驗收，依部署契約確認新安裝目錄、Tracker／Archive 復原、Renamer 路徑、Cookie Bridge 及排程指向。
+- **下一階段**：Phase 8 Portfolio Documentation & Presentation。工程收尾範圍不包含此階段。實際換機或升級時依 [Portable 升級契約](private-portable.md#升級及換機) 備份與驗證新路徑，再由使用者確認 Bridge／Extension／排程切換。

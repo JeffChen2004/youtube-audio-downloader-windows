@@ -87,10 +87,17 @@ Cookie Bridge 讓 Chrome 自己透過 Native Messaging 匯出限定 YouTube／Go
 
 ### 建置
 
+日常可從 Source checkout 啟動。私人 Portable 用於保存穩定版本、換機與備用，部署方式見 [私人 Portable](docs/private-portable.md)。
+
+Source checkout 更新 `tools/cookie-bridge/CookieBridge.cs` 後，須同步重建本機 Host。先關閉 Downloader 並等候 Bridge 作業結束，再從 repository 根目錄執行：
+
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\cookie-bridge\build.ps1
 .\tools\cookie-bridge\dist\cookie-bridge.exe self-test
+.\tools\cookie-bridge\dist\cookie-bridge.exe management-probe
 ```
+
+看到 `cookie-bridge-management-v1` 後，可重新開啟管理視窗核對路徑。Portable 隨包提供 Host；若檔案缺失或版本不符，請核對 Manifest 或改從完整相容的 Portable 目錄啟動。
 
 ### 載入 extension
 
@@ -102,6 +109,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\cookie-bridge\bu
 Extension ID 由 manifest public key 固定；該 ID 不是登入憑證。
 
 ### 註冊 Native Messaging host
+
+開啟「工具與維護 → Cookie Bridge 管理」，檢查生效的 Manifest 與 Host EXE 路徑。首次註冊或切換到新安裝時，確認比較視窗中的舊、新路徑。這會變更目前 Windows 帳號的 Native Messaging host 指向。關閉其他 Downloader 並等候相關下載、CLI 匯出及排程工作結束後，再確認註冊。
+
+保持 Chrome 開啟，載入或重新載入 `0.2.0` Extension，再按「Bridge 連線檢查」。這次檢查只測原生握手。舊版 Extension 仍相容既有匯出流程，使用連線檢查前需更新。
+
+手動 CLI 入口仍可使用：
 
 ```powershell
 .\tools\cookie-bridge\dist\cookie-bridge.exe install
