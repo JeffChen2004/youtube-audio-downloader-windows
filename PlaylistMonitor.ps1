@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'LogPrivacy.ps1')
 $MonitorRoot = $PSScriptRoot
 $TrackerModule = Join-Path $MonitorRoot 'PlaylistTracker.ps1'
 $DownloaderScript = Join-Path $MonitorRoot 'YoutubeAudioDownloader.ps1'
@@ -26,10 +27,19 @@ function ConvertTo-MonitorProcessArgument([string]$Value) {
 }
 
 function Write-MonitorLine([string]$Message, [bool]$AlreadyTimestamped = $false) {
+    $Message = Protect-DownloaderLog $Message
     $line = if ($AlreadyTimestamped) { $Message } else { "[$(Get-Date -Format 'HH:mm:ss')] $Message" }
     [Console]::Out.WriteLine($line)
     if (-not [string]::IsNullOrWhiteSpace($Script:MonitorLogPath)) {
         [System.IO.File]::AppendAllText($Script:MonitorLogPath, $line + "`r`n", [System.Text.UTF8Encoding]::new($false))
+    }
+}
+
+function Write-MonitorWorkerOutput([string]$Text) {
+    # A wrapped header and its continuation must be screened together.
+    foreach ($record in ($Text -split '\r?\n(?=\[\d{2}:\d{2}:\d{2}\] )')) {
+        if ($record -match '^\[\d{2}:\d{2}:\d{2}\] ') { Write-MonitorLine $record $true }
+        elseif ($record.Trim()) { Write-MonitorLine '已略過無法識別的 worker 輸出。' }
     }
 }
 
@@ -86,8 +96,8 @@ function Invoke-MonitorPlaylistWorker([string]$ConfigPath) {
         $process.WaitForExit()
         $stdout = $stdoutTask.Result
         $stderr = $stderrTask.Result
-        foreach ($line in @($stdout -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) { Write-MonitorLine $line $true }
-        foreach ($line in @($stderr -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) { Write-MonitorLine "[Worker stderr] $line" }
+        Write-MonitorWorkerOutput $stdout
+        if ($stderr.Trim()) { Write-MonitorLine "[Worker stderr] 子程序回報診斷訊息，請核對退出碼及工作結果。" }
         if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) {
             return [pscustomobject]@{ Success=$false; NewVideosDownloaded=0; NoChange=$false; Reason="worker 未產生結果（exit code $($process.ExitCode)）" }
         }
@@ -179,7 +189,7 @@ try {
     }
 } catch {
     $message = "[Monitor] Initialization failed: $($_.Exception.Message)"
-    if ($Script:MonitorLogPath) { Write-MonitorLine $message } else { [Console]::Error.WriteLine($message) }
+    if ($Script:MonitorLogPath) { Write-MonitorLine $message } else { [Console]::Error.WriteLine((Protect-DownloaderLog $message)) }
     $monitorExitCode = 2
 } finally {
     if ($mutexAcquired -and $mutex) {

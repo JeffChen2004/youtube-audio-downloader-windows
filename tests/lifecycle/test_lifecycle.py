@@ -38,7 +38,8 @@ class LifecycleTests(unittest.TestCase):
         cls.media.mkdir()
         for ext, codec in [('opus', 'libopus'), ('m4a', 'aac'), ('webm', 'libopus')]:
             subprocess.run([str(ROOT / 'tools' / 'ffmpeg.exe'), '-hide_banner', '-loglevel', 'error',
-                            '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.1', '-c:a', codec,
+                            '-f', 'lavfi', '-i', ('anullsrc=r=48000:cl=stereo:d=0.1' if getattr(cls, 'silence', False)
+                                                  else 'sine=frequency=440:duration=0.1'), '-c:a', codec,
                             str(cls.media / f'tone.{ext}')], check=True, capture_output=True)
         # A generated thumbnail stays within the disposable fixture directory.
         subprocess.run([str(ROOT / 'tools' / 'ffmpeg.exe'), '-hide_banner', '-loglevel', 'error',
@@ -90,9 +91,13 @@ class LifecycleTests(unittest.TestCase):
                 capture_output=True, text=True, encoding='utf-8', timeout=20)
             self.assertEqual(accounting.returncode, 0, accounting.stdout + accounting.stderr)
             report = json.loads(accounting.stdout.split('__YAD_ACCOUNTING__', 1)[1])
-            expected_successes = completed.stdout.count('__YAD_ITEM_SUCCESS__')
-            self.assertEqual(report['success_count'], expected_successes)
-            self.assertEqual(report['failed_count'], 1 if not ignore or scenario in ('raw_internal_failure', 'raw_write_failure') else 0, completed.stdout)
+            # Unattributed stderr makes other outputs uncertain, even with after_video.
+            expected_failures = int(scenario in ('write_failure', 'raw_write_failure',
+                                                 'unsupported', 'invalid_media') or not ignore)
+            self.assertEqual(report['success_count'], 2 if scenario == 'normal' else 0)
+            self.assertEqual(report['failed_count'], expected_failures, completed.stdout)
+            self.assertEqual(report['unknown_count'], 0 if scenario == 'normal'
+                             else (2 if ignore else 1) - expected_failures)
             self.assertEqual(report['current_tracker_success'], completed.returncode == 0)
             self.assertEqual(report['timestamp_success'], completed.returncode == 0)
             self.assertEqual(report['production_job_status'], 'failed' if completed.returncode else 'completed')

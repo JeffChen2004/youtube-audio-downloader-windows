@@ -1,5 +1,25 @@
 # Offline metadata, archive and accounting contracts
 
+For the source naming matrix, run from the checkout with an explicit Python
+interpreter containing mutagen, ffprobe on PATH and a fresh external directory.
+Pass the exact expected executable version separately from the historical pin.
+
+```powershell
+& $TestPython -B tests/lifecycle/check_source_names.py $Exe $ExpectedVersion $EvidenceRoot
+& ./tests/lifecycle/SourceNames.Tests.ps1 -EvidenceRoot $EvidenceRoot
+```
+
+Uses loopback silence and generated art. Checks selected IDs, final names,
+audio packet hashes, tags, covers, explicit conversions, refusal of video
+and Vorbis WebM, existing files, archive skips and injected writer failure.
+The PowerShell replay settles the resulting events with production Accounting.
+
+Set `$env:YAD_REVIEW='1'` for a separate run in a fresh directory to exercise
+mixed candidates, partial failures, file collisions, unsafe IDs and Unicode.
+Clear the variable before running the original matrix. The ID is the selector
+ID exposed by yt-dlp, which can already have normalized punctuation. Stream-copy
+hashes compare encoded payloads, not container bytes or decoded sample counts.
+
 The runner uses the bundled `tools/yt-dlp.exe` and `tools/ffmpeg.exe`, an explicit
 test Python interpreter with mutagen, and PowerShell. No Downloader-managed Core
 runtime is required. Tests create tiny synthetic Opus/M4A/WebM tones and cover
@@ -32,10 +52,10 @@ Retained coverage:
 - Actual Downloader accounting functions and Complete-DownloadSession consume
   fixture logs. Nonzero child exit fails the tracker/job even if after_video ran.
 
-The known current behavior remains tested: ERROR adds Failed, then an
-`__YAD_ITEM_SUCCESS__` after_video marker adds Success and removes Failed.
-`after_video` does not prove all postprocessors succeeded. This removal does
-not change that accounting policy. SourceMetadata production code is unchanged.
+The original ERROR → after_video regression is covered in Accounting.Tests.ps1.
+Success requires a matching start, SourceMetadata finalization and after_video.
+Late unassigned errors can leave multiple items unknown. Explicit output failure
+wins over completion. Archive membership is never inferred from these counts.
 
 Automatic-rename domain/path projection cases were removed with the retired
 feature. The downstream fixture is now a read-only metadata consumer, not a

@@ -91,13 +91,23 @@ $input.AutoSize = $true
 $inputScroll.Controls.Add($input)
 $downloadColumns.Controls.Add($inputScroll,0,0)
 Add-DownloaderRow $input (New-DownloaderLabel '下載設定' 'section')
-$urlBox = [Windows.Forms.TextBox]@{ Dock='Top'; AccessibleName='YouTube 網址'; Margin=[Windows.Forms.Padding]::new(0,2,0,5) }
-Add-DownloaderRow $input (New-DownloaderLabel 'YouTube 網址')
+$urlBox = [Windows.Forms.TextBox]@{
+    Dock='Top'; AccessibleName='YouTube 網址，每行一個'; Multiline=$true; ScrollBars='Vertical'; Height=70
+    Margin=[Windows.Forms.Padding]::new(0,2,0,5)
+}
+Add-DownloaderRow $input (New-DownloaderLabel 'YouTube 網址（每行一個）')
 Add-DownloaderRow $input $urlBox
-$playlistCheck = [Windows.Forms.CheckBox]@{ Text='下載整份播放清單（取消勾選為單片）'; Checked=$true; AutoSize=$true; Margin=[Windows.Forms.Padding]::new(0,3,0,8) }
-Add-DownloaderRow $input $playlistCheck
+$videoScope = [Windows.Forms.RadioButton]@{ Text='單支／多支影片'; AutoSize=$true }
+$playlistCheck = [Windows.Forms.RadioButton]@{ Text='整份播放清單'; Checked=$true; AutoSize=$true }
+Add-DownloaderRow $input (New-DownloaderActions @($videoScope,$playlistCheck))
+$urlInputSummary = New-DownloaderLabel '有效 0　重複 0　無效 0' 'muted'
+$urlInputProblem = New-DownloaderLabel '' 'muted'
+$urlInputProblem.MaximumSize = [Drawing.Size]::new(340,0)
+$urlInputProblem.Visible = $false
+Add-DownloaderRow $input $urlInputSummary
+Add-DownloaderRow $input $urlInputProblem
 Add-DownloaderRow $input (New-DownloaderLabel '音質模式')
-$qualityModeBox = New-DownloaderChoice @('保留來源最佳品質','重新編碼') 225
+$qualityModeBox = New-DownloaderChoice @('保留來源最佳品質','重新編碼') 270
 Add-DownloaderRow $input $qualityModeBox
 $formatBox = New-DownloaderChoice @('opus','mp3','m4a','flac','wav') 100
 $qualityBox = New-DownloaderChoice @('0（最佳）','64K','96K','128K','160K','192K','256K','320K') 120
@@ -179,6 +189,12 @@ $downloadColumns.Controls.Add($statusPanel,1,0)
 Add-DownloaderRow $statusPanel (New-DownloaderLabel '工作狀態' 'muted')
 $downloadStatusLabel = New-DownloaderLabel '就緒' 'heading'
 $downloadProgressLabel = New-DownloaderLabel '尚無下載工作' 'muted'
+# Reserve wrapped headings and up to three progress lines without resizing the card on every tick.
+foreach ($field in $downloadStatusLabel,$downloadProgressLabel) {
+    $field.AutoSize=$false
+    $field.Dock='Top'
+    $field.Height=$field.Font.Height * $(if ($field -eq $downloadStatusLabel) { 2 } else { 3 }) + 4
+}
 Add-DownloaderRow $statusPanel $downloadStatusLabel
 Add-DownloaderRow $statusPanel $downloadProgressLabel
 $downloadCounts = @{}
@@ -210,7 +226,11 @@ $log = New-DownloaderLog '下載執行紀錄'
 $log.Height=128
 Add-DownloaderRow $downloadPage $log
 $log.Visible=$false
-$logToggle.Add_Click({ $log.Visible=-not $log.Visible; $logToggle.Text=if ($log.Visible) {'收合完整執行紀錄'} else {'展開完整執行紀錄'} })
+$logToggle.Add_Click({
+    $log.Visible=-not $log.Visible
+    $logToggle.Text=if ($log.Visible) {'收合完整執行紀錄'} else {'展開完整執行紀錄'}
+    if ($log.Visible) { $log.SelectionStart=$log.TextLength; $log.ScrollToCaret() }
+})
 
 $playlistPage = $Script:DownloaderPages['播放清單'].Panel
 $trackAddButton = New-DownloaderButton '新增播放清單' 'primary'
@@ -340,21 +360,40 @@ function Update-DownloadGuiStatus($Statistics, [string]$Result = '') {
     $cancelButton.Enabled=$state -eq 'Running'
     $cancelButton.Text='暫停'
     $resumeButton.Enabled=$state -eq 'Paused'
-    $endButton.Enabled=$state -in @('PreparingDependencies','Authenticating','PreparingProvider','Running','Paused')
-    $downloadStatusLabel.Text = switch ($state) {
-        'PreparingDependencies' {'準備下載依賴…'}
-        'Authenticating' {'確認登入…'}
-        'PreparingProvider' {'啟動 PO Token Provider…'}
+    $endButton.Enabled=$state -in @('PreparingDependencies','Authenticating','PreparingProvider','PreparingNextVideo','Running','Paused')
+    $heading = switch ($state) {
+        'PreparingDependencies' {'檢查下載依賴'}
+        'Authenticating' {'準備登入方式'}
+        'PreparingProvider' {'準備下載服務'}
+        'PreparingNextVideo' {'準備下一支影片…'}
         'Running' {'下載中'}
         'Paused' {'已暫停'}
-        'Stopping' {'結束中，正在等待目前步驟收尾…'}
+        'Stopping' {'結束中…'}
         default { if ($Result) { $Result } else { '就緒' } }
+    }
+    $work = $Script:GuiDownloadCoordinator.Work
+    $waiting = ''
+    if ($work.Phase -and $state -in 'Running','Authenticating','PreparingDependencies','PreparingProvider') {
+        $heading = $work.Phase
+        $elapsed = [math]::Floor($work.PhaseClock.Elapsed.TotalSeconds)
+        if ($elapsed -ge 3 -and $work.Phase -ne '下載中') { $waiting = "已等待 $elapsed 秒" }
     }
     if ($Statistics) {
         $total=$Statistics.ExpectedTotal
         $count=$Statistics.Items.Count
-        $downloadProgressLabel.Text=if ($total -gt 0) { "已發現 $count 項／來源回報 $total 項" } else { "已發現 $count 項" }
-    } else { $downloadProgressLabel.Text='尚無下載工作' }
+        $detailText=if ($Statistics.IsVideoBatch) {
+            "已開始 $count／$total 項" + [Environment]::NewLine + "未執行 $($total - $count) 項"
+        } elseif ($total -gt 0) { "已發現 $count 項／來源回報 $total 項" } else { "已發現 $count 項" }
+    } else { $detailText='尚無下載工作' }
+    if ($Statistics.Unknown.Count -or $Statistics.Cancelled.Count) {
+        $detailText="取消 $($Statistics.Cancelled.Count)／無法確認 $($Statistics.Unknown.Count)" +
+            $(if ($Statistics.IsVideoBatch) { [Environment]::NewLine + "未執行 $($total - $count) 項" })
+    }
+    if ($waiting) {
+        $detailText = if (!$Statistics.Items.Count) { $waiting } else { $detailText + [Environment]::NewLine + $waiting }
+    }
+    if ($downloadStatusLabel.Text -cne $heading) { $downloadStatusLabel.Text=$heading }
+    if ($downloadProgressLabel.Text -cne $detailText) { $downloadProgressLabel.Text=$detailText }
     $downloadCounts.Success.Text=[string][int]$Statistics.Success.Count
     $downloadCounts.Skipped.Text=[string][int]$Statistics.Skipped.Count
     $downloadCounts.Failed.Text=[string][int]$Statistics.Failed.Count

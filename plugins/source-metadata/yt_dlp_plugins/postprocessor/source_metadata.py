@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
+import os
+import re
 from datetime import datetime
 from pathlib import Path
 
 from yt_dlp.dependencies import mutagen
 from yt_dlp.postprocessor.common import PostProcessor
-from yt_dlp.utils import PostProcessingError
+from yt_dlp.utils import ExtractorError, PostProcessingError
 
 if mutagen:
     from mutagen.flac import FLAC
@@ -21,11 +24,60 @@ if mutagen:
 SOURCE_METADATA_SUCCESS_KEY = '__yad_source_metadata_finalized_v1'
 
 
+def _reject(info, reason):
+    identity = {k: info.get(k) for k in ('id', 'playlist_index')}
+    raise ExtractorError(f'YAD {reason} ' + json.dumps(identity), expected=True)
+
+
+def _compatible(fmt):
+    ext, codec = fmt.get('ext'), fmt.get('acodec') or ''
+    if fmt.get('vcodec') != 'none' or not isinstance(codec, str):
+        return False
+    if ext in ('webm', 'opus'):
+        return codec == 'opus'
+    if ext in ('m4a', 'mp4'):
+        return codec in ('aac', 'opus') or codec.startswith('mp4a.')
+    return (ext == 'wav' and codec.startswith('pcm_')) or ext == codec in ('mp3', 'flac')
+
+
+def _safe_id(raw):
+    if type(raw) is int:
+        raw = str(raw) if raw > 0 else ''
+    return raw if (
+        isinstance(raw, str) and re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,31}', raw)
+        and raw.lower() not in ('na', 'none', 'null', 'unknown', '0')
+    ) else ''
+
+
+class SourceAudioFilterPP(PostProcessor):
+    """Discard unsafe pairs before evaluating the per-item priority selector."""
+
+    def __init__(self, downloader=None, preserve='true'):
+        super().__init__(downloader)
+        self._preserve = preserve == 'true'
+
+    def run(self, info):
+        formats = info.get('formats')
+        # yt-dlp may synthesize indexes or replace selector punctuation later.
+        for fmt in formats or [info]:
+            fmt['yad_source_id'] = _safe_id(fmt.get('format_id'))
+        if not self._preserve:
+            return [], info
+        if formats:
+            formats[:] = [fmt for fmt in formats if _compatible(fmt)]
+            if not formats:
+                _reject(info, 'unsupported audio format')
+        elif not _compatible(info):
+            _reject(info, 'unsupported audio format')
+        return [], info
+
+
 class SourceMetadataPP(PostProcessor):
     """Persist the exact selected YouTube audio format in the output file."""
 
-    def __init__(self, downloader=None, client='Auto', preserve='false'):
+    def __init__(self, downloader=None, client='Auto', preserve='false', target=''):
         super().__init__(downloader)
+        self._target = target
         self._client = client or 'Unknown'
         self._preserve = str(preserve).lower() in ('1', 'true', 'yes')
 
@@ -34,20 +86,16 @@ class SourceMetadataPP(PostProcessor):
         def find_audio(candidates):
             for candidate in candidates or []:
                 nested = candidate.get('requested_formats') or []
-                selected = find_audio(nested)
-                if selected:
-                    return selected
-                if candidate.get('acodec') not in (None, 'none'):
-                    return candidate
-            return None
+                if nested:
+                    yield from find_audio(nested)
+                elif candidate.get('acodec') not in (None, 'none'):
+                    yield candidate
 
-        selected = find_audio(info.get('requested_downloads'))
-        if selected:
-            return selected
-        selected = find_audio(info.get('requested_formats'))
-        if selected:
-            return selected
-        return info
+        candidates = info.get('requested_downloads') or info.get('requested_formats')
+        if not candidates:
+            return info
+        streams = list(find_audio(candidates))
+        return streams[0] if len(streams) == 1 else {}
 
     @staticmethod
     def _codec_name(value):
@@ -181,7 +229,7 @@ class SourceMetadataPP(PostProcessor):
 
     def _source_details(self, info):
         selected = self._selected_audio(info)
-        format_id = str(selected.get('format_id') or info.get('format_id') or '').strip()
+        format_id = info.get('yad_format', selected.get('format_id')) or ''
         codec = self._codec_name(selected.get('acodec') or info.get('acodec'))
         abr = self._abr_value(selected.get('abr') if selected.get('abr') is not None else info.get('abr'))
         source_url = str(info.get('webpage_url') or info.get('original_url') or '').strip()
@@ -215,6 +263,16 @@ class SourceMetadataPP(PostProcessor):
         return tags, standard, source_line, format_id, codec, abr_display
 
     def run(self, info):
+        identity = json.dumps({k: info.get(k) for k in ('id', 'playlist_index')})
+        try:
+            result = self._finalize_output(info)
+        except Exception:
+            self._downloader.to_stdout('__YAD_OUTPUT_FAILED__' + identity)
+            raise
+        self._downloader.to_stdout('__YAD_FINALIZED__' + identity)
+        return result
+
+    def _finalize_output(self, info):
         # A reused info dictionary must not retain success from an earlier run.
         info.pop(SOURCE_METADATA_SUCCESS_KEY, None)
         if not mutagen:
@@ -256,6 +314,30 @@ class SourceMetadataPreparePP(SourceMetadataPP):
     """Prepare actual selected-format fields before yt-dlp embeds metadata."""
 
     def run(self, info):
+        # Snapshot the selected stream before extraction/remux changes ext or codec.
+        selected = self._selected_audio(info)
+        info['yad_format'] = _safe_id(selected.get('yad_source_id', selected.get('format_id')))
+        if '%(yad_format' in self._downloader.params['outtmpl']['default']:
+            if self._preserve and not _compatible(info):
+                _reject(info, 'unsupported audio format')
+            if not isinstance(info.get('title'), str) or not info['title'].strip():
+                _reject(info, 'missing title')
+            info['yad_title'] = info['title'].encode('utf-16-le')[:320].decode('utf-16-le', 'ignore')
+            # --no-overwrites alone does not prevent postprocessors retagging an existing file.
+            path = Path(self._downloader.prepare_filename(info))
+            target = ('opus' if info['ext'] == 'webm' else info['ext']) if self._preserve else self._target
+            final = path.with_suffix('.' + target)
+            paths = {path, final, Path(str(path) + '.part'), Path(str(path) + '.ytdl'),
+                     Path(str(path) + '.part.ytdl')}
+            for media in (path, final):
+                for suffix in ('temp', 'orig'):
+                    paths.add(media.with_suffix('.' + suffix + media.suffix))
+            if self._preserve or target != 'wav':
+                for ext in ('png', 'jpg', 'jpeg', 'webp', 'avif'):
+                    paths.add(path.with_suffix('.' + ext))
+                    paths.add(path.with_suffix('.' + ext + '.part'))
+            if any(os.path.lexists(candidate) for candidate in paths):
+                _reject(info, 'destination already exists')
         tags, _standard, source_line, _format_id, _codec, _abr_display = self._source_details(info)
         for key, value in tags.items():
             info[f'meta_{key}'] = value

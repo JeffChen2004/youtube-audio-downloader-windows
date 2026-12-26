@@ -1,6 +1,7 @@
 # Downloader 私人 Portable
 
-日常可維持使用 Source checkout。私人 Portable 用於穩定版本保存、換機及備用。將完整 ZIP 解壓至目前帳號可寫入的新目錄，雙擊 `YouTubeAudioDownloader.exe`。Launcher 使用 Windows 內建 PowerShell 5.1，平常只顯示 Downloader GUI，啟動錯誤可改用同目錄的 `啟動下載器.cmd` 查看主控台。Execution Policy 參數只套用到當次 PowerShell 行程，仍受群組原則約束。
+Phase 7H 日常使用固定的私人 Portable 目錄，Source checkout 可獨立保留。原地升級先停止工作並備份舊 Manifest 所列產品及 Manifest 本身。核對新包後只替換產品白名單，保留 data、downloads、工具與第三方依賴。回退時恢復原產品，另行移出僅新版新增的產品檔。多檔更新無跨檔原子性。切換後由使用者核對 Extension 位置及 Host 登錄。
+將完整 ZIP 解壓至目前帳號可寫入的新目錄，雙擊 `YouTubeAudioDownloader.exe`。Launcher 使用 Windows 內建 PowerShell 5.1，平常只顯示 Downloader GUI，啟動錯誤可改用同目錄的 `啟動下載器.cmd` 查看主控台。Execution Policy 參數只套用到當次 PowerShell 行程，仍受群組原則約束。
 
 ## 首次使用
 
@@ -11,7 +12,7 @@
 ## 單支影片實測
 
 1. 在使用中的 Chrome profile 手動載入或重新載入本安裝目錄的 extension，從「Cookie Bridge 管理」核對 Host。若指向其他版本，先結束舊版與相關作業，再確認重新註冊。切換會影響同帳號的其他安裝。保持 Chrome 開啟，完成「Bridge 連線檢查」。後續保留來源下載仍需本人登入符合需求的 YouTube Premium 帳號。
-2. 雙擊 `YouTubeAudioDownloader.exe`，使用有權下載及保存的單支影片，取消「下載整份播放清單」，選「保留來源最佳品質」與「Chrome Cookie Bridge」。貼上含明確影片 ID 的網址，例如影片的分享網址或 `watch?v=…`。單支模式會排除清單參數，純播放清單網址須勾選整份下載。將輸出指定到全新的空測試資料夾。
+2. 雙擊 `YouTubeAudioDownloader.exe`，使用有權下載及保存的單支影片，取消「下載整份播放清單」，選「保留來源音訊（優先高音質）」與「Chrome Cookie Bridge」。貼上含明確影片 ID 的網址，例如影片的分享網址或 `watch?v=…`。單支模式會排除清單參數，純播放清單網址須勾選整份下載。將輸出指定到全新的空測試資料夾。
 3. 開始後，依賴取得、確認登入、啟動 Provider 與下載會分別顯示狀態。可切換四頁，下載行程啟動後可暫停與繼續。「結束下載」和關窗都會要求取消，並等待進行中的步驟釋放程序與鎖。Cookie Bridge 會依既有逾時及收尾契約結束。工作完成後記錄計數，再從下載頁開啟 Music Renamer，確認資料夾與初始「尚無預覽」。
 4. 只記錄以下核對欄位。GUI 完整執行紀錄留在本機檢查，分享時請使用手動摘要。Cookie、Token、下載簽章 URL、完整命令列及認證診斷原文均排除。
 

@@ -27,7 +27,7 @@ def source_failure_checks(pp, info):
     source = SourceMetadataPP(pp._downloader)
     fixture = {**info, 'filepath': str(invalid), 'ext': 'opus', SOURCE_METADATA_SUCCESS_KEY: True}
     try:
-        source.run(fixture)
+        source._finalize_output(fixture)  # Unit probe outside the live event stream.
     except Exception as error:
         if SOURCE_METADATA_SUCCESS_KEY in fixture:
             raise PostProcessingError('invalid media retained success marker')
@@ -40,7 +40,7 @@ def source_failure_checks(pp, info):
     source._write_opus = fail_save
     fixture[SOURCE_METADATA_SUCCESS_KEY] = True
     try:
-        source.run(fixture)
+        source._finalize_output(fixture)  # Unit probe outside the live event stream.
     except OSError:
         if SOURCE_METADATA_SUCCESS_KEY in fixture:
             raise PostProcessingError('write failure retained success marker')

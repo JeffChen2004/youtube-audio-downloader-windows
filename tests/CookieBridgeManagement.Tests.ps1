@@ -1,6 +1,7 @@
 ﻿param([Parameter(Mandatory)][string]$EvidenceRoot)
 $ErrorActionPreference='Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repo 'LogPrivacy.ps1')
 . (Join-Path $repo 'CookieBridgeManagement.ps1')
 . (Join-Path $repo 'CookieBridgeGui.ps1')
 [void](New-Item -ItemType Directory -Path $EvidenceRoot)

@@ -27,7 +27,7 @@ $text=[IO.File]::ReadAllText($source)
 Assert ($text -notmatch 'MusicRenamerSettings.psm1|MusicRenamerIntegration.psm1|MusicRenamerGui.ps1|Get-DownloadRenamerSnapshot|Get-MusicRenamerPostprocessorArguments|RenamerJobGate') 'no production automatic-naming connections'
 $app=Join-Path $EvidenceRoot 'checkout'
 [void][IO.Directory]::CreateDirectory((Join-Path $app 'data'))
-foreach($name in @('YoutubeAudioDownloader.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1')) {Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $app}
+foreach($name in @('YoutubeAudioDownloader.ps1','LogPrivacy.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1')) {Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $app}
 $legacy=Join-Path $app 'data/music-renamer.json'
 $shell=Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
 # Both deprecated options fail before startup/persistence, including explicit false.
@@ -70,6 +70,7 @@ public static class LeanDownloadFixture {
         Console.WriteLine("__YAD_ITEM_START__{\"id\":\"lean\",\"playlist_index\":1,\"playlist_count\":1}");
         Console.Out.Flush();
         Thread.Sleep(Int32.Parse(Environment.GetEnvironmentVariable("LEAN_DELAY") ?? "500"));
+        Console.WriteLine("__YAD_FINALIZED__{\"id\":\"lean\",\"playlist_index\":1}");
         Console.WriteLine("__YAD_ITEM_SUCCESS__{\"id\":\"lean\",\"playlist_index\":1,\"playlist_count\":1}");
     }
 }

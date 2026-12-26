@@ -2,8 +2,18 @@
 
 ## Current Work
 
-- **已確認事實**：Phase 7C 為工程收尾，沿用 Phase 7A 使用者複驗與 Phase 7B 隔離移轉證據。Source checkout 為日常使用位置，私人 ZIP 用於版本保存、換機與備用。
-- **已確認事實**：Phase 7B 完成 Source 至新 Portable 的隔離移轉驗收。日常維持 Source checkout，私人 ZIP 用於版本保存、換機與備用。Tracker／Archive 和 Renamer 命名資料各自匯出還原，其他偏好、媒體與機器設定各自保存或重設。
+- **Phase 7H** 日常入口為私人 Portable。多網址每行一支，依影片 ID 保留首次出現順序，同批共用準備。Tracker 補齊限已保存的目標，替換時保留 Archive。統計區分成功、跳過、失敗、取消、未執行及無法確認。Archive 有紀錄仍可能有必要後處理失敗。
+- **使用者驗收** 7H-6 在真實 Chrome／Premium 環境完成保留來源、批次衝突後繼續及 MP3 重新編碼。三份實測檔均可完整解碼，封面、影片 ID 及來源 774 相符。歷史 MP3 警告原因未知。使用者確認 7H-6A 複驗通過。
+- **隔離驗證** 7H-6A 深淺主題及兩種尺寸的狀態框在取樣期間均未改變尺寸。LogPrivacy 32、Accounting 32、VideoBatch 21 及 Host 協定 10 項通過。高 DPI 與 Clean Windows 尚未驗收。私人 Binary 未核准公開分發。
+
+- **Phase 7H-5** 預設檔名在影片 ID 前加入來源格式 ID，未知以 [unknown] 表示。保留來源音訊（優先高音質）只選可處理的純音訊，沿用既有 Tracker 與備份模式值。一般下載可能與舊名稱並存，Tracker 仍依 yt-dlp Archive 去重。詳見 README。
+- **7H-5 複審** 先排除不相容的容器與編碼組合，再套用原優先序。格式拒絕和既有檔案衝突依影片 ID 與清單位置結算。兩個離線版本的 WebM → Opus 壓縮封包雜湊一致，100 ms 靜音樣本的末端裁切相差 48 個取樣幀，不能保證逐樣本長度完全相同。
+- **Phase 7H-4** 下載工作由背景 worker 發送階段，GUI 計算等待秒數。日誌與 Headless 失敗說明使用 `LogPrivacy.ps1`，原始事件仍交給 Accounting。離線驗收涵蓋雙主題、最小視窗、批次與取消收尾。
+
+- **Phase 7H-3** 已接受方案 A。僅 Cookie Bridge 在欠缺可靠登入證據時暫停工作，包含重新編碼。保留來源仍要求登入與 Premium。重新編碼原需求為可靠登入，未來研究獨立的非 Premium 登入證據。其他認證方式不變。真實驗收範圍見上方使用者紀錄。
+
+- **已確認事實**：Phase 7C 為工程收尾，沿用 Phase 7A 使用者複驗與 Phase 7B 隔離移轉證據。當時 Source checkout 為日常使用位置，私人 ZIP 用於版本保存、換機與備用。
+- **已確認事實**：Phase 7B 完成 Source 至新 Portable 的隔離移轉驗收。當時日常維持 Source checkout，私人 ZIP 用於版本保存、換機與備用。Tracker／Archive 和 Renamer 命名資料各自匯出還原，其他偏好、媒體與機器設定各自保存或重設。
 - **已確認事實**：Phase 7A 新增 Cookie Bridge 管理。維護頁提供註冊查找、Host 路徑確認、Extension 資料夾及無 Cookie 診斷。GUI 背景工作與登錄解析分別在 `CookieBridgeGui.ps1` 與 `CookieBridgeManagement.ps1`。
 - **已確認事實**：Phase 7A Source checkout 的 ignored Host 初次檢查可執行，但未支援管理探測。已用 `tools/cookie-bridge/build.ps1` 在日常目錄重建，舊 EXE 另存備份。管理視窗分辨缺檔、舊版與探測失敗，並依 Source 或 Portable 提示處置方式。
 - **已確認事實**：Phase 6D 收尾私人 Portable。正式組裝用 `packaging/Build-PrivatePortable.ps1 -RequireCleanCommit`，輕量 Launcher 使用 Windows PowerShell 5.1。首用設定、檔案清單與升級契約見 [私人 Portable](private-portable.md)。
@@ -30,7 +40,7 @@
 
 - **歷史紀錄**：Phase 7B 的合成 Tracker ZIP 由正式 Phase 6D ZIP 解壓出的資料層還原。Archive SHA-256 一致，Tracker 保留可攜設定並停用。同帳號 Source／Portable 共用 Renamer 路徑，重設後由 Portable 的交接入口啟動實際 EXE，傳入新路徑。Renamer 原生視窗把 Source 匯出的命名資料寫入空 Catalog，獨立 GUI 設定未被匯入。
 - **歷史紀錄**：Phase 7A Source Host 重建後通過 self-test、`management-probe` 及 Windows PowerShell 5.1 管理定向測試 28 項。Portable 候選版 Manifest 所列 34 檔通過核對。
-- **使用者驗收**：Phase 7A Portable 六項與 Source 四項複驗全部通過，包含正式 Chrome 握手與 GUI Host 註冊。日常使用已切回 Source checkout。Phase 7B 未操作正式登錄或 Chrome。
+- **使用者驗收**：Phase 7A Portable 六項與 Source 四項複驗全部通過，包含正式 Chrome 握手與 GUI Host 註冊。當時日常使用已切回 Source checkout。Phase 7B 未操作正式登錄或 Chrome。
 - **歷史紀錄**：Phase 7A Extension 合成瀏覽器環境 3 項、實際 Host 的 framing／nonce／legacy／timeout／匯出與驗證合成測試通過。
 - **歷史紀錄**：Phase 6B 候選版通過 Manifest、Cookie Bridge self-test、原生 Launcher、持久化、依賴狀態與 Headless／Monitor 抽驗。
 - **歷史紀錄**：Phase 6C 通過 Lean 41、Renamer B2 88、Portable Dependencies 12、Accounting，以及合成 WinForms 的四階段導覽、移動／縮放、暫停／繼續／取消、失敗復原及程序與鎖收尾。較早一輪真實 Premium 工作輸出兩個 774 Opus，唯讀確認兩檔能完整解碼、具來源標記與 JPEG 附圖。單支範圍修正後的真實複驗另由使用者完成。
@@ -44,10 +54,14 @@
 
 ## Git / Release State
 
+- **7H 交付** 基準為 8d36762。整合提交以「feat(downloader): add batch downloads and strengthen audio, tracking and authentication integrity」識別。精確版本及檔案摘要見正式包的 build-info.json 和 Manifest.json。保留 6D、7C 回退版本。
+
 - **交付識別**：Phase 7 基準為 `c9b47857b29e45976f41d0c57e45f92881b69762`。收尾提交以 `feat(cookie-bridge): add management UI and deployment diagnostics` 識別。私人套件的實際乾淨提交見包內 `build-info.json`，同步、雜湊及原生 smoke 結果見包外交付紀錄。Phase 6D 正式 ZIP 保留。
 - **已確認事實**：Phase 6 基準為 `782398d89283926cbb0a82113869345344d64eea`。收尾前已核對 GitHub origin 的 `main` 在同一基準。包括本文的收尾 commit 以本地 `git log` 查閱，工作樹與 staging 狀態以 `git status` 查閱。
 - **交付契約**：對應來源 commit 與 clean 狀態見私人 ZIP 的 `build-info.json`。Manifest 列出程式檔、授權及文件。既有本地 tag `music-renamer-integration-2026-10-08` 與本次 ZIP 無關。
 
 ## Next Likely Step
 
-- **下一階段**：Phase 8 Portfolio Documentation & Presentation。工程收尾範圍不包含此階段。實際換機或升級時依 [Portable 升級契約](private-portable.md#升級及換機) 備份與驗證新路徑，再由使用者確認 Bridge／Extension／排程切換。
+- 下一階段為 Phase 8 — Portfolio Documentation & Presentation，尚未開始。
+
+- 實際換機或升級時依 [Portable 升級契約](private-portable.md#升級及換機) 備份與驗證新路徑，再由使用者確認 Bridge／Extension／排程切換。

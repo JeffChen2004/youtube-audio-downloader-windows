@@ -18,13 +18,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'LogPrivacy.ps1')
 $TaskName = 'YoutubeAudioDownloader_PlaylistMonitor'
 $TaskDescription = 'Automatically checks tracked YouTube playlists and downloads newly added items.'
 $MonitorScript = Join-Path $PSScriptRoot 'PlaylistMonitor.ps1'
 $WindowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 function Write-TaskLine([string]$Message) {
-    [Console]::Out.WriteLine($Message)
+    [Console]::Out.WriteLine((Protect-DownloaderLog $Message))
 }
 
 function Get-PlaylistMonitorTask {
@@ -227,6 +228,6 @@ try {
     elseif ($RunNow) { Start-PlaylistMonitorTask }
     exit 0
 } catch {
-    [Console]::Error.WriteLine("[Task] Error: $($_.Exception.Message)")
+    [Console]::Error.WriteLine((Protect-DownloaderLog "[Task] Error: $($_.Exception.Message)"))
     exit 1
 }

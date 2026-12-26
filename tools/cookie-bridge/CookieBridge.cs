@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
@@ -74,12 +75,13 @@ namespace YouTubeCookieBridge
                         return Diagnose(args.Skip(1).ToArray());
                     }
                 }
-                if (command == "export" || command == "validate")
+                if (command == "validate") return Validate(args.Skip(1).ToArray());
+                if (command == "export")
                 {
+                    using (EnterLease("download", true))
                     using (EnterLease("operation"))
                     {
-                        if (command == "export") return Export(args.Skip(1).ToArray());
-                        return Validate(args.Skip(1).ToArray());
+                        return Export(args.Skip(1).ToArray());
                     }
                 }
                 if (command == "status") return Status();
@@ -147,7 +149,7 @@ namespace YouTubeCookieBridge
             };
         }
 
-        private static FileStream EnterLease(string operation)
+        private static FileStream EnterLease(string operation, bool allowParent = false)
         {
             string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
             if (String.IsNullOrWhiteSpace(local) || !Path.IsPathRooted(local))
@@ -156,8 +158,25 @@ namespace YouTubeCookieBridge
             Directory.CreateDirectory(directory);
             try
             {
-                return File.Open(Path.Combine(directory, "cookie-bridge-" + operation + ".lock"),
-                    FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                string path = Path.Combine(directory, "cookie-bridge-" + operation + ".lock");
+                string owner = Environment.GetEnvironmentVariable("YAD_BRIDGE_OWNER");
+                FileStream lease = null;
+                try
+                {
+                    // Only export/validate can join a live Downloader writer.
+                    if (allowParent && !String.IsNullOrEmpty(owner))
+                    {
+                        Environment.SetEnvironmentVariable("YAD_BRIDGE_OWNER", null);
+                        lease = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        byte[] bytes = new byte[16];
+                        if (lease.Read(bytes, 0, 16) != 16 || new Guid(bytes).ToString("N") != owner)
+                            throw new IOException();
+                    }
+                    else lease = File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                    if (File.Exists(path + ".pending")) throw new IOException();
+                    return lease;
+                }
+                catch { if (lease != null) lease.Dispose(); throw; }
             }
             catch (IOException)
             {
@@ -225,10 +244,13 @@ namespace YouTubeCookieBridge
                 throw new ArgumentException("--timeout must be between 10 and 600 seconds.");
 
             EnsureSecureDirectory(paths.AuthDirectory);
-            SafeDelete(paths.CookieFile);
-            SafeDelete(paths.RequestFile);
-            SafeDelete(paths.RequestClaimFile);
-            SafeDelete(paths.ResultFile);
+            using (EnterLease("publication"))
+            {
+                SafeDelete(paths.CookieFile);
+                SafeDelete(paths.RequestFile);
+                SafeDelete(paths.RequestClaimFile);
+                SafeDelete(paths.ResultFile);
+            }
 
             string requestId = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
             DateTime expires = DateTime.UtcNow.AddSeconds(timeoutSeconds);
@@ -258,37 +280,56 @@ namespace YouTubeCookieBridge
                     return 0;
                 }
                 SafeDelete(paths.CookieFile);
-                Console.Error.WriteLine("Cookie export failed: " + GetSafeResultMessage(result));
+                Console.Error.WriteLine("Cookie export failed: native host rejected the export");
                 return 2;
             }
 
-            SafeDelete(paths.RequestFile);
-            SafeDelete(paths.RequestClaimFile);
-            SafeDelete(paths.ResultFile);
-            SafeDelete(paths.CookieFile);
+            using (EnterLease("publication"))
+            {
+                SafeDelete(paths.RequestFile);
+                SafeDelete(paths.RequestClaimFile);
+                SafeDelete(paths.ResultFile);
+                SafeDelete(paths.CookieFile);
+            }
             Console.Error.WriteLine("Cookie export failed: timed out waiting for Chrome extension");
             return 2;
+        }
+
+        private static string ValidationTarget(string url)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) ||
+                (uri.Scheme != "https" && uri.Scheme != "http") || !uri.IsDefaultPort || uri.UserInfo.Length != 0)
+                return null;
+            if (uri.Host == "youtu.be")
+                return Regex.Match(uri.AbsolutePath, @"^/([A-Za-z0-9_-]{11})/?$").Groups[1].Value;
+            if (!new[] { "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com" }.Contains(uri.Host))
+                return null;
+            if (uri.AbsolutePath != "/watch")
+                return Regex.Match(uri.AbsolutePath, @"^/(?:shorts|live|embed)/([A-Za-z0-9_-]{11})/?$").Groups[1].Value;
+            var ids = Regex.Matches(uri.Query, @"[?&]v=([^&]*)");
+            return ids.Count == 1 && Regex.IsMatch(ids[0].Groups[1].Value, @"\A[A-Za-z0-9_-]{11}\z")
+                ? ids[0].Groups[1].Value : null;
         }
 
         private static int Validate(string[] args)
         {
             BridgePaths paths = GetPaths();
             string url = GetOption(args, "--url", null);
-            if (String.IsNullOrWhiteSpace(url))
-                throw new ArgumentException("validate requires --url.");
-            if (!IsValidCookieFile(paths.CookieFile))
+            string expectedId = ValidationTarget(url);
+            if (String.IsNullOrEmpty(expectedId))
             {
-                Console.Error.WriteLine("Premium validation failed: cookie export is missing");
-                return 3;
+                Console.Error.WriteLine("Validation requires an unambiguous YouTube video URL.");
+                return 4;
             }
-
             string ytDlp = Path.GetFullPath(GetOption(args, "--yt-dlp", Path.Combine(paths.Root, "tools", "yt-dlp.exe")));
             if (!File.Exists(ytDlp))
                 throw new FileNotFoundException("yt-dlp executable was not found.", ytDlp);
 
             List<string> commandArgs = new List<string>
             {
-                "--no-update", "-J", "-v", "--skip-download", "--no-playlist", "--cookies", paths.CookieFile
+                "--ignore-config", "--no-plugin-dirs", "--no-update", "--no-color", "--print", "%(id)s",
+                "-v", "--skip-download", "--no-playlist", "--cookies", paths.CookieFile
             };
             string deno = Path.Combine(paths.Root, "tools", "deno.exe");
             if (File.Exists(deno))
@@ -317,7 +358,14 @@ namespace YouTubeCookieBridge
             Directory.CreateDirectory(manager);
             using (var gate = File.Open(Path.Combine(manager, "gate.lock"), FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read))
             using (var pin = File.Open(ytDlp, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (EnterLease("download", true))
+            using (EnterLease("operation"))
             {
+                if (!IsValidCookieFile(paths.CookieFile))
+                {
+                    Console.Error.WriteLine("Premium validation failed: cookie export is missing");
+                    return 3;
+                }
                 if (File.Exists(Path.Combine(manager, "mutation.pending")))
                     throw new IOException("Interrupted yt-dlp replacement requires inspection: " + manager);
                 string marker = Path.Combine(manager, "use-" + Guid.NewGuid().ToString("N") + ".pending");
@@ -328,12 +376,8 @@ namespace YouTubeCookieBridge
                     using (Process process = Process.Start(psi))
                     {
                         exited = false;
-                        stdout = "";
-                        stderr = "";
-                        Thread stdoutReader = new Thread(() => { stdout = process.StandardOutput.ReadToEnd(); }) { IsBackground = true };
-                        Thread stderrReader = new Thread(() => { stderr = process.StandardError.ReadToEnd(); }) { IsBackground = true };
-                        stdoutReader.Start();
-                        stderrReader.Start();
+                        var stdoutReader = process.StandardOutput.ReadToEndAsync();
+                        var stderrReader = process.StandardError.ReadToEndAsync();
                         if (!process.WaitForExit(120000))
                         {
                             try { process.Kill(); } catch { }
@@ -345,20 +389,35 @@ namespace YouTubeCookieBridge
                             return 6;
                         }
                         exited = true;
-                        stdoutReader.Join();
-                        stderrReader.Join();
+                        if (!stdoutReader.Wait(5000) || !stderrReader.Wait(5000)) return 4;
+                        stdout = stdoutReader.Result;
+                        stderr = stderrReader.Result;
                         exitCode = process.ExitCode;
                     }
                 }
-                finally { if (exited) File.Delete(marker); }
+                finally {
+                    if (exited) File.Delete(marker);
+                    else File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+                        "YouTube Audio Downloader", "cookie-bridge-download.lock.pending"), "validation exit unknown");
+                }
             }
-            string diagnostic = stdout + "\n" + stderr;
-            bool account = diagnostic.IndexOf("Found YouTube account cookies", StringComparison.OrdinalIgnoreCase) >= 0;
-            bool premium = diagnostic.IndexOf("Detected YouTube Premium subscription", StringComparison.OrdinalIgnoreCase) >= 0;
+            // stdout is deliberately restricted to one video ID. Local cookie
+            // recognition alone does not establish a server-side session.
+            string[] lines = stderr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            bool valid = exitCode == 0 && (stdout == expectedId + "\n" || stdout == expectedId + "\r\n") &&
+                !lines.Any(line => Regex.IsMatch(line, @"^(ERROR:|WARNING:.*(cookie|login|sign.in|authenticat|logged.out))", RegexOptions.IgnoreCase) &&
+                    !Regex.IsMatch(line, @"^WARNING: \[youtube\] Skipping client ""[a-zA-Z0-9_-]+"" since it does not support cookies$"));
+            bool local = lines.Contains("[debug] [youtube] Found YouTube account cookies");
+            bool premium = valid && local && lines.Contains("[debug] [youtube] Detected YouTube Premium subscription");
+            bool account = premium;
             bool requirePremium = HasFlag(args, "--require-premium");
 
-            Console.WriteLine(account && exitCode == 0 ? "Authentication validation successful" : "Authentication validation failed");
+            Console.WriteLine("cookie-bridge-validation-v2");
+            Console.WriteLine(account ? "Authentication validation successful" : "Authentication validation failed");
             Console.WriteLine(premium && exitCode == 0 ? "Premium validation successful" : "Premium validation failed");
+            if (!account && lines.Any(line => line.StartsWith(
+                "WARNING: [youtube] The provided YouTube account cookies are no longer valid.", StringComparison.Ordinal)))
+                Console.Error.WriteLine("cookie-bridge-account-cookies-invalid");
             if (exitCode != 0 || !account || (requirePremium && !premium)) return 4;
             return 0;
         }
@@ -467,7 +526,8 @@ namespace YouTubeCookieBridge
             // Diagnostic parsing, source/nonce rejection and failures stay
             // outside export cleanup and never access the Cookie file.
             if (TryHandleDiagnostic(paths, hello, args[0])) return 0;
-            bool claimed = false;
+            string claimedId = null;
+            FileStream publication = null;
             try
             {
                 if (!File.Exists(paths.RequestFile))
@@ -478,7 +538,6 @@ namespace YouTubeCookieBridge
                 try
                 {
                     File.Move(paths.RequestFile, paths.RequestClaimFile);
-                    claimed = true;
                 }
                 catch (IOException)
                 {
@@ -490,14 +549,17 @@ namespace YouTubeCookieBridge
                 DateTime expiresUtc;
                 if (requestId.Length != 64 || !DateTime.TryParse(GetString(request, "expiresUtc"), null, DateTimeStyles.RoundtripKind, out expiresUtc) || expiresUtc.ToUniversalTime() <= DateTime.UtcNow)
                 {
-                    SafeDelete(paths.RequestClaimFile);
-                    SafeDelete(paths.CookieFile);
                     WriteNativeMessage(new Dictionary<string, object> { { "type", "result" }, { "success", false }, { "message", "export request expired" } });
                     return 6;
                 }
 
+                claimedId = requestId;
                 WriteNativeMessage(new Dictionary<string, object> { { "type", "export_request" }, { "requestId", requestId } });
                 Dictionary<string, object> export = ReadNativeMessage();
+                publication = EnterLease("publication");
+                var current = TryReadJson(paths.RequestClaimFile);
+                if (current == null || GetString(current, "requestId") != claimedId || expiresUtc.ToUniversalTime() <= DateTime.UtcNow)
+                    return 6;
                 if (export == null || !String.Equals(GetString(export, "type"), "cookie_export", StringComparison.Ordinal) ||
                     !String.Equals(GetString(export, "requestId"), requestId, StringComparison.Ordinal))
                     throw new InvalidDataException("Cookie export response did not match the one-time request.");
@@ -509,33 +571,34 @@ namespace YouTubeCookieBridge
                 if (written == 0)
                     throw new InvalidDataException("No allowed YouTube or Google cookies were received.");
 
+                SafeDelete(paths.RequestClaimFile);
+                claimedId = null;
                 WriteJsonAtomic(paths.ResultFile, new Dictionary<string, object>
                 {
                     { "requestId", requestId }, { "success", true }, { "cookieCount", written }, { "message", "ok" }
                 });
-                SafeDelete(paths.RequestClaimFile);
+                publication.Dispose();
+                publication = null;
                 WriteNativeMessage(new Dictionary<string, object> { { "type", "result" }, { "success", true }, { "cookieCount", written } });
                 return 0;
             }
             catch (Exception ex)
             {
-                if (!claimed) throw;
+                if (claimedId == null) throw;
+                if (publication == null) publication = EnterLease("publication");
+                var request = TryReadJson(paths.RequestClaimFile);
+                if (request == null || GetString(request, "requestId") != claimedId) return 7;
                 TryDelete(paths.CookieFile);
-                Dictionary<string, object> request = TryReadJson(paths.RequestClaimFile) ?? TryReadJson(paths.RequestFile);
-                string requestId = request == null ? "" : GetString(request, "requestId");
-                if (!String.IsNullOrEmpty(requestId))
-                {
-                    WriteJsonAtomic(paths.ResultFile, new Dictionary<string, object>
-                    {
-                        { "requestId", requestId }, { "success", false }, { "message", SafeError(ex) }
-                    });
-                }
-                TryDelete(paths.RequestFile);
                 TryDelete(paths.RequestClaimFile);
+                WriteJsonAtomic(paths.ResultFile, new Dictionary<string, object>
+                {
+                    { "requestId", claimedId }, { "success", false }, { "message", SafeError(ex) }
+                });
                 try { WriteNativeMessage(new Dictionary<string, object> { { "type", "result" }, { "success", false }, { "message", "cookie export failed" } }); }
                 catch { }
                 return 7;
             }
+            finally { if (publication != null) publication.Dispose(); }
         }
 
         private static int WriteNetscapeCookieFile(string path, IEnumerable<object> rawCookies)
@@ -738,9 +801,14 @@ namespace YouTubeCookieBridge
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(temporary, content, new UTF8Encoding(false));
             ApplyUserOnlyAcl(temporary, false);
-            if (File.Exists(path)) File.Replace(temporary, path, null);
+            if (File.Exists(path))
+            {
+                File.Replace(temporary, path, null);
+                ApplyUserOnlyAcl(path, false);
+            }
+            // A same-directory rename retains the temporary file's explicit ACL.
+            // A reader may claim the published request immediately.
             else File.Move(temporary, path);
-            ApplyUserOnlyAcl(path, false);
         }
 
         private static void EnsureSecureDirectory(string path)
@@ -803,17 +871,16 @@ namespace YouTubeCookieBridge
             return !String.IsNullOrEmpty(value) && value.Length == 32 && value.All(character => character >= 'a' && character <= 'p');
         }
 
-        private static string GetSafeResultMessage(Dictionary<string, object> result)
-        {
-            string message = GetString(result, "message");
-            return String.IsNullOrWhiteSpace(message) ? "native host rejected the export" : message;
-        }
-
         private static string SafeError(Exception ex)
         {
             if (ex is FileNotFoundException) return "required local file is missing";
             if (ex is UnauthorizedAccessException) return "local permission check failed";
-            if (ex is InvalidDataException || ex is InvalidOperationException || ex is ArgumentException) return ex.Message;
+            // Framework JSON exceptions can include the original message payload.
+            if (ex.Message == "Cookie Bridge is busy or its coordination lock is unavailable.")
+                return "Cookie Bridge is busy or its coordination lock is unavailable.";
+            if (ex.Message == "Cookie Bridge is not installed. Run cookie-bridge install first.")
+                return "Cookie Bridge is not installed. Run cookie-bridge install first.";
+            if (ex is InvalidDataException || ex is ArgumentException) return "invalid request or data";
             return ex.GetType().Name;
         }
 

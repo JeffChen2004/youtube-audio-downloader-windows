@@ -21,10 +21,14 @@ function Reject([scriptblock]$Action,[string]$Pattern,[string]$Message){
 }
 $app=Join-Path $EvidenceRoot 'app'
 $null=New-Item -ItemType Directory -Path (Join-Path $app 'integrations/music-renamer') -Force
-foreach($name in 'YoutubeAudioDownloader.ps1','DownloaderGuiStyle.ps1','DownloaderGuiLayout.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1','YtDlpVersionTasks.ps1','YtDlpVersionGui.ps1','integrations/music-renamer/MusicRenamerLauncher.ps1'){
+foreach($name in 'YoutubeAudioDownloader.ps1','DownloaderGuiStyle.ps1','DownloaderGuiLayout.ps1','LogPrivacy.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1','YtDlpVersionTasks.ps1','YtDlpVersionGui.ps1','integrations/music-renamer/MusicRenamerLauncher.ps1'){
     Copy-Item -LiteralPath (Join-Path $repo $name) -Destination (Join-Path $app $name)
 }
 $env:YAD_TEST_NO_SHOW='1'
+foreach($name in 'DownloaderGuiWork.ps1','CookieBridgeGui.ps1','CookieBridgeManagement.ps1'){
+    Copy-Item (Join-Path $repo $name) $app
+}
+[IO.File]::WriteAllText((Join-Path $app 'PlaylistMonitorTask.ps1'),'param([switch]$Status) if (!$Status) {exit 2}; "Task Exists: False"')
 . (Join-Path $app 'YoutubeAudioDownloader.ps1')
 Assert ($Script:DownloaderTheme -ceq 'Dark' -and (Get-SelectedAuthenticationContext).Mode -ceq 'CookieBridge' -and
     -not (Test-Path -LiteralPath $CookieBridgeCookieFile)) 'fresh GUI defaults to dark and selects Cookie Bridge without creating cookies'
@@ -46,7 +50,9 @@ public static class VersionFixture {
             string signal = Environment.GetEnvironmentVariable("YAD_BRIDGE_FIXTURE_SIGNAL");
             File.WriteAllText(signal, "started");
             for (int i = 0; i < 100 && !File.Exists(signal + ".done"); i++) Thread.Sleep(50);
-            Console.Error.WriteLine("Found YouTube account cookies");
+            Console.WriteLine("FIXTURE0001");
+            Console.Error.WriteLine("[debug] [youtube] Found YouTube account cookies");
+            Console.Error.WriteLine("[debug] [youtube] Detected YouTube Premium subscription");
             return 0;
         }
         Thread.Sleep(600);
@@ -124,7 +130,7 @@ $dir=Join-Path $app 'data/auth'
 [void][IO.Directory]::CreateDirectory($dir)
 [IO.File]::WriteAllLines((Join-Path $dir 'youtube.cookies.txt'), [string[]]@('# Netscape HTTP Cookie File','fixture-only'))
 $env:YAD_BRIDGE_FIXTURE_SIGNAL=Join-Path $EvidenceRoot 'bridge-child'
-$bridgeInfo=[Diagnostics.ProcessStartInfo]::new($bridge, 'validate --url fixture:no-network')
+$bridgeInfo=[Diagnostics.ProcessStartInfo]::new($bridge, 'validate --url https://www.youtube.com/watch?v=FIXTURE0001')
 $bridgeInfo.UseShellExecute=$false
 $bridgeInfo.CreateNoWindow=$true
 $bridgeProcess=[Diagnostics.Process]::Start($bridgeInfo)

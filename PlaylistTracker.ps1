@@ -43,11 +43,79 @@ function Save-TrackedPlaylistConfiguration($Configuration, [string]$Path, [IO.Fi
         $temporaryPath = Join-Path $directory (([System.IO.Path]::GetFileName($Path)) + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
         $json = $Configuration | ConvertTo-Json -Depth 8
         [System.IO.File]::WriteAllText($temporaryPath, $json + "`r`n", [System.Text.UTF8Encoding]::new($false))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporaryPath, $Path, [NullString]::Value) }
-        else { [IO.File]::Move($temporaryPath, $Path) }
+        try {
+            if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporaryPath, $Path, [NullString]::Value) }
+            else { [IO.File]::Move($temporaryPath, $Path) }
+        } catch {
+            if (-not [IO.File]::Exists($temporaryPath)) { $_.Exception.Data['TrackerPublishUnknown'] = $true }
+            throw
+        }
+        # Move/Replace consumed the source. Never clean up a reused name after commit.
+        $temporaryPath = $null
     } finally {
         try { if ($temporaryPath) { [IO.File]::Delete($temporaryPath) } }
+        catch { Write-Warning "無法清理設定暫存檔：$temporaryPath" }
         finally { if ($ownedLease) { $ownedLease.Dispose() } }
+    }
+}
+
+function Get-TrackerConfigFingerprint([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($Path))) }
+    finally { $sha.Dispose() }
+}
+
+function Complete-TrackerArchiveLine([string]$Path) {
+    $stream = [IO.File]::Open($Path, 'Open', 'ReadWrite', 'None')
+    try {
+        if ($stream.Length) {
+            $stream.Position = $stream.Length - 1
+            if ($stream.ReadByte() -ne 10) { $stream.WriteByte(10) }
+        }
+    } finally { $stream.Dispose() }
+}
+
+function Publish-TrackerArchive($Stage, $Path, $Backup) {
+    if ($Backup) { [IO.File]::Replace($Stage, $Path, $Backup) }
+    else { [IO.File]::Move($Stage, $Path) }
+}
+
+function Restore-TrackerArchive($Path, $Backup) {
+    if ($Backup) { [IO.File]::Replace($Backup, $Path, [NullString]::Value) }
+    else { [IO.File]::Delete($Path) }
+}
+
+# Caller owns the store lease from conflict confirmation through rollback.
+# Publish the config last so a new tracker never precedes its initial archive.
+function Save-TrackerInitialization($Configuration, $Paths, [IO.FileStream]$Lease, [string]$Stage) {
+    if (-not $Lease -or -not $Lease.CanWrite) { throw 'Tracker storage lease required.' }
+    $path = $Paths.ArchivePath
+    $backup = if ($Stage -and [IO.File]::Exists($path)) { "$Stage.bak" }
+    $published = $false
+    try {
+        if ($Stage) {
+            Publish-TrackerArchive $Stage $path $backup
+            $published = $true
+        }
+        Save-TrackedPlaylistConfiguration $Configuration $Paths.ConfigPath $Lease
+    } catch {
+        $failure = $_
+        if ($failure.Exception.Data['TrackerPublishUnknown']) {
+            throw "設定發布結果無法確認：$($failure.Exception.Message)。未自動回復，請檢查設定 $($Paths.ConfigPath)、封存 $path、備份 $backup"
+        }
+        if ($published) {
+            try { Restore-TrackerArchive $path $backup }
+            catch {
+                throw "原始錯誤：$($failure.Exception.Message)；Archive 回復不完整：$($_.Exception.Message)。請檢查設定 $($Paths.ConfigPath)、封存 $path、備份 $backup"
+            }
+        } elseif ($backup -and [IO.File]::Exists($backup)) {
+            throw "Archive 發布失敗：$($failure.Exception.Message)。請檢查 $path 與殘留備份 $backup"
+        }
+        throw
+    }
+    if ($backup) {
+        try { [IO.File]::Delete($backup) }
+        catch { Write-Warning "設定已保存，無法清理 Archive 備份：$backup" }
     }
 }
 

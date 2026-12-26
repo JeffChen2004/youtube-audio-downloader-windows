@@ -64,6 +64,11 @@ def finish(process):
 
 
 assert run("management-probe").stdout.strip() == "cookie-bridge-management-v1"
+malformed = b'{"type":"hello","cookies": SYNTHETIC_PRIVATE}'
+with spawn(origin) as process:
+    out, err = process.communicate(struct.pack("<I", len(malformed)) + malformed, timeout=5)
+    assert process.returncode != 0 and b"SYNTHETIC_PRIVATE" not in out + err
+print("PASS malformed native input is not echoed")
 with spawn("diagnose", "--timeout", "7") as controller:
     wait_file(diagnostic)
     with spawn("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/") as process:
@@ -106,6 +111,30 @@ with spawn("diagnose", "--timeout", "2") as controller:
 assert before == [hashlib.sha256(file.read_bytes()).hexdigest() for file in (cookie, request)]
 print("PASS active Bridge operation blocks export and install before writes")
 
+# A late native reply must not publish into the next request.
+request.unlink()
+with spawn("export", "--timeout", "10") as expired, spawn(origin) as late:
+    wait_file(request)
+    send(late, {"type": "hello", "version": 1})
+    stale = receive(late)["requestId"]
+    _, timeout_error = expired.communicate(timeout=15)
+    assert expired.returncode == 2 and b"timed out" in timeout_error, (expired.returncode, timeout_error)
+    with spawn("export", "--timeout", "10") as newer:
+        wait_file(request)
+        with spawn(origin) as current:
+            send(current, {"type": "hello", "version": 1})
+            fresh = receive(current)["requestId"]
+            assert fresh != stale
+            send(late, {"type": "cookie_export", "requestId": stale, "cookies": [
+                {"domain": ".youtube.com", "name": "OLD", "value": "SYNTHETIC", "path": "/"}]})
+            assert finish(late)[0] == 6 and not cookie.exists()
+            send(current, {"type": "cookie_export", "requestId": fresh, "cookies": [
+                {"domain": ".youtube.com", "name": "NEW", "value": "SYNTHETIC", "path": "/"}]})
+            assert receive(current)["cookieCount"] == 1
+            assert finish(current)[0] == 0
+        assert finish(newer)[0] == 0 and b"OLD" not in cookie.read_bytes()
+print("PASS expired response cannot overwrite a newer claim")
+
 # Production export framing still accepts a legacy hello.
 with spawn("export", "--timeout", "10") as controller:
     deadline = time.monotonic() + 5
@@ -113,7 +142,7 @@ with spawn("export", "--timeout", "10") as controller:
         try:
             if json.loads(request.read_text(encoding="utf-8")).get("requestId"):
                 break
-        except (FileNotFoundError, json.JSONDecodeError):
+        except (FileNotFoundError, PermissionError, json.JSONDecodeError):
             pass
         time.sleep(.025)
     else:
@@ -130,7 +159,8 @@ with spawn("export", "--timeout", "10") as controller:
         assert finish(process)[0] == 0
     assert finish(controller)[0] == 0
 assert b"REJECTED" not in cookie.read_bytes()
-result = run("validate", "--url", "fixture:offline", "--yt-dlp", str(fake_yt_dlp), "--require-premium")
+target = "https://www.youtube.com/watch?v=FIXTURE0001"
+result = run("validate", "--url", target, "--yt-dlp", str(fake_yt_dlp), "--require-premium")
 assert result.returncode == 0 and "Premium validation successful" in result.stdout
 assert result.stderr == "" and "SYNTHETIC" not in result.stdout
 assert not list(fake_yt_dlp.parent.glob(fake_yt_dlp.name + ".management/use-*.pending"))
@@ -138,6 +168,17 @@ print("PASS legacy export framing, domain filter, Premium validation, redaction 
 failure = run("validate", "--url", "fixture:unauthenticated", "--yt-dlp", str(fake_yt_dlp), "--require-premium")
 assert failure.returncode != 0 and "Authentication validation successful" not in failure.stdout
 print("PASS validation fails closed for fixture with no login signals")
+env["FIXTURE_MODE"] = "optional"
+assert run("validate", "--url", target, "--yt-dlp", str(fake_yt_dlp), "--require-premium").returncode == 0
+for mode in ("metadata", "log", "extra", "local", "invalid", "failure", "wrong-id"):
+    env["FIXTURE_MODE"] = mode
+    rejected = run("validate", "--url", target, "--yt-dlp", str(fake_yt_dlp))
+    assert rejected.returncode == 4 and "successful" not in rejected.stdout, mode
+    if mode == "invalid":
+        assert rejected.stderr.strip() == "cookie-bridge-account-cookies-invalid"
+    assert "SYNTHETIC" not in rejected.stdout + rejected.stderr
+del env["FIXTURE_MODE"]
+print("PASS untrusted metadata, logs, extra output, local-only, invalid and nonzero")
 
 # Use the real installer writer with an injected publisher; no registry hive is opened.
 for outcome, code in (("success", 0), ("fail", 3)):

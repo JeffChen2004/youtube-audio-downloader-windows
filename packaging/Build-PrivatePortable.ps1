@@ -34,6 +34,7 @@ $payload = @(
     'CookieBridgeManagement.ps1'
     'CookieBridgeGui.ps1'
     'DownloaderGuiStyle.ps1'
+    'LogPrivacy.ps1'
     'PlaylistTracker.ps1'
     'PlaylistTrackerBackup.ps1'
     'PlaylistTrackerBackupGui.ps1'

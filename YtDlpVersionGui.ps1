@@ -50,7 +50,7 @@ function Update-YtDlpVersionView {
         $view.DependencyRows = $dependencyRows
         $view.Dependencies.Rows.Clear()
         foreach ($line in $model.Dependencies) {
-            $parts = $line -split '：',2
+            $parts = (Protect-DownloaderLog $line) -split '：',2
             if ($parts.Count -eq 1) { [void]$view.Dependencies.Rows.Add('狀態',$parts[0]) }
             else { [void]$view.Dependencies.Rows.Add($parts[0],$parts[1]) }
         }
@@ -58,7 +58,7 @@ function Update-YtDlpVersionView {
     $lines = @($model.Message)
     if ($status.StateProblem -and $status.StateProblem -ne $model.Message) { $lines += $status.StateProblem }
     if ($status.OtherUseMarkersPresent) { $lines += '偵測到使用標記。執行中或中斷未處理時，版本替換會被拒絕。' }
-    $view.Notice.Text = $lines -join [Environment]::NewLine
+    $view.Notice.Text = @($lines | ForEach-Object { Protect-DownloaderLog $_ }) -join [Environment]::NewLine
 }
 
 function Start-YtDlpVersionWork([string]$Kind, [string]$Channel, $Selection, [switch]$KeepMessage) {
@@ -151,7 +151,7 @@ function Receive-YtDlpVersionWork {
         if ($work.Kind -eq 'Auto' -and -not $result.Skip -and ($result.Problem -or ($result.Plan -and $result.Plan.Action -ne 'Current'))) {
             $notice = if ($result.Problem) { "背景更新檢查未完成：$($result.Problem)" }
             else { "yt-dlp 可用版本：$($result.Plan.Release.Version) · $($result.Plan.Release.Channel)。請開啟「版本與依賴」。" }
-            $log.AppendText($notice + [Environment]::NewLine)
+            $log.AppendText((Protect-DownloaderLog $notice) + [Environment]::NewLine)
             $downloadVersionNotice.Text = if ($result.Problem) { '背景版本檢查未完成。可到工具與維護重試。' } else {
                 "yt-dlp $($result.Plan.Release.Version) 可用。前往工具與維護查看。"
             }

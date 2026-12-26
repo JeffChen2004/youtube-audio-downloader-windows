@@ -185,7 +185,10 @@ function New-DownloaderChoice([object[]]$Items, [int]$Width, [int]$Selected = 0)
             $bounds=$event.Bounds
             $bounds.Inflate(-4,0)
             $flags=[Windows.Forms.TextFormatFlags]'VerticalCenter, SingleLine, EndEllipsis'
-            [Windows.Forms.TextRenderer]::DrawText($event.Graphics,[string]$sender.Items[$event.Index],$event.Font,$bounds,$foreground,$flags)
+            # The original item remains the persisted Tracker/backup value.
+            $caption = [string]$sender.Items[$event.Index]
+            if ($caption -ceq '保留來源最佳品質') { $caption = '保留來源音訊（優先高音質）' }
+            [Windows.Forms.TextRenderer]::DrawText($event.Graphics,$caption,$event.Font,$bounds,$foreground,$flags)
         }
         $event.DrawFocusRectangle()
     })

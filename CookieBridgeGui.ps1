@@ -45,9 +45,9 @@ function Update-CookieBridgeView {
             $lines += 'Portable：請檢查 Manifest 與 Host 是否齊全，必要時將完整相容的候選版解壓至新目錄，再從該目錄啟動。'
         }
     }
-    $text = $lines -join [Environment]::NewLine
+    $text = @($lines | ForEach-Object { Protect-DownloaderLog $_ }) -join [Environment]::NewLine
     if ($view.Details.Text -cne $text) { $view.Details.Text = $text }
-    $view.Message.Text = $view.MessageText
+    $view.Message.Text = Protect-DownloaderLog $view.MessageText
     $view.Refresh.Enabled = -not $busy
     $view.Install.Enabled = (-not $busy -and $status.ExeState -eq 'Ready' -and
         $registration.State -ne 'Unknown' -and (Test-CookieBridgeGuiIdle))

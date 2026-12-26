@@ -184,13 +184,13 @@ Set-Item Function:Move-TrackerRestoreFile $originalMove
 
 $app = Use-Storage 'worker'
 $worker = Join-Path $app 'YoutubeAudioDownloader.ps1'
-foreach ($name in @('YoutubeAudioDownloader.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1')) { Copy-Item (Join-Path $repo $name) $app }
+foreach ($name in @('YoutubeAudioDownloader.ps1','LogPrivacy.ps1','PlaylistTracker.ps1','YtDlpVersionManager.ps1')) { Copy-Item (Join-Path $repo $name) $app }
 $tools = Join-Path $app 'tools'
 [void][IO.Directory]::CreateDirectory($tools)
 $plugin = Join-Path $app 'plugins/source-metadata/yt_dlp_plugins/postprocessor'
 [void][IO.Directory]::CreateDirectory($plugin)
 [IO.File]::WriteAllText((Join-Path $plugin 'source_metadata.py'), '')
-foreach ($tool in @('ffmpeg.exe','deno.exe')) { [IO.File]::WriteAllText((Join-Path $tools $tool), '') }
+foreach ($tool in @('ffmpeg.exe','ffprobe.exe','deno.exe')) { [IO.File]::WriteAllText((Join-Path $tools $tool), '') }
 Add-Type -OutputAssembly (Join-Path $tools 'yt-dlp.exe') -OutputType ConsoleApplication -TypeDefinition @'
 using System;
 using System.IO;
@@ -203,6 +203,9 @@ public static class TrackerWriterFixture {
         File.WriteAllText(signal, "writing");
         for (int i = 0; i < 300 && !File.Exists(signal + ".done"); i++) Thread.Sleep(50);
         File.AppendAllText(archive, "youtube last\n");
+        Console.WriteLine("__YAD_ITEM_START__{\"id\":\"first\",\"format_id\":\"251\"}");
+        Console.WriteLine("__YAD_FINALIZED__{\"id\":\"first\"}");
+        Console.WriteLine("__YAD_ITEM_SUCCESS__{\"id\":\"first\"}");
     }
 }
 '@

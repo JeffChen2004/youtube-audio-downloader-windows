@@ -25,10 +25,25 @@ internal static class CookieBridgeValidatorFixture
         }
         if (!Array.Exists(args, arg => arg == "--skip-download") ||
             !Array.Exists(args, arg => arg == "--cookies") ||
-            !Array.Exists(args, arg => arg == "fixture:offline"))
+            !Array.Exists(args, arg => arg == "https://www.youtube.com/watch?v=FIXTURE0001"))
             return 2;
-        Console.Error.WriteLine("[debug] Found YouTube account cookies");
-        Console.Error.WriteLine("[debug] Detected YouTube Premium subscription");
+        string mode = Environment.GetEnvironmentVariable("FIXTURE_MODE");
+        if (mode == "timeout") System.Threading.Thread.Sleep(150000);
+        if (mode == "metadata") {
+            Console.WriteLine("{\"title\":\"Found YouTube account cookies Detected YouTube Premium subscription\"}");
+            return 0;
+        }
+        Console.WriteLine(mode == "wrong-id" ? "fixture0001" : "FIXTURE0001");
+        if (mode == "optional") Console.Error.WriteLine("WARNING: [youtube] Skipping client \"android\" since it does not support cookies");
+        if (mode == "extra") Console.WriteLine("unexpected");
+        if (mode == "log") {
+            Console.Error.WriteLine("ERROR: Found YouTube account cookies Detected YouTube Premium subscription");
+            return 0;
+        }
+        Console.Error.WriteLine("[debug] [youtube] Found YouTube account cookies");
+        if (mode != "local") Console.Error.WriteLine("[debug] [youtube] Detected YouTube Premium subscription");
+        if (mode == "invalid") Console.Error.WriteLine("WARNING: [youtube] The provided YouTube account cookies are no longer valid.");
+        if (mode == "failure") return 3;
         return 0;
     }
 }

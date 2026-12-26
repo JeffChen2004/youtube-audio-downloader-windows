@@ -1,7 +1,7 @@
 ﻿# WinForms-only adapter for the Tracker backup data layer.
 
 function Show-TrackerBackupMessage($Owner, [string]$Title, [string]$Message, [string]$Icon = 'Information') {
-    [void][System.Windows.Forms.MessageBox]::Show($Owner, $Message, $Title, 'OK', $Icon)
+    [void][System.Windows.Forms.MessageBox]::Show($Owner, (Protect-DownloaderLog $Message), $Title, 'OK', $Icon)
 }
 
 function Get-TrackerBackupFailureKind([Exception]$Failure) {

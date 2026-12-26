@@ -63,7 +63,7 @@ data/auth/youtube.cookies.txt
 
 ## yt-dlp 登入／Premium 驗證
 
-只執行 `-J -v --skip-download` metadata probe，不下載音訊：
+只執行 `--print %(id)s -v --skip-download --no-playlist` 探測，停用外部設定及 plugin，不下載音訊：
 
 ```powershell
 .\tools\cookie-bridge\dist\cookie-bridge.exe validate `
@@ -71,14 +71,21 @@ data/auth/youtube.cookies.txt
   --require-premium
 ```
 
-驗證器只輸出：
+正常完成時，驗證器的 stdout 格式如下。Downloader 只接受退出碼 0、stderr 空白且下列三行完全符合成功格式的結果。
 
 ```text
+cookie-bridge-validation-v2
 Authentication validation successful/failed
 Premium validation successful/failed
 ```
 
-不會轉印 yt-dlp verbose output 或 Cookie value。
+不會轉印 yt-dlp verbose output 或 Cookie value。yt-dlp 必須成功退出，stdout 只含一筆影片 ID，stderr 必須同時出現指定的 YouTube 帳號 Cookie 與 Premium 偵測行，且沒有錯誤或認證相關警告。前者僅證明本機辨識，後者是目前採用的伺服器頁面訊號，仍可能隨上游變更。沒有獨立可靠的一般登入肯定訊號，因此 Bridge 暫時也會停止無法取得 Premium 肯定訊號的重新編碼工作。重新編碼的產品需求仍是可靠登入，不要求 Premium。缺少訊號不等於確認沒有 Premium。舊版管理探測仍相容，舊版驗證結果不予採信。
+
+Tracker 狀態鎖（若需要）、yt-dlp 使用鎖、Bridge 使用鎖依序取得。下載、品質探測與 Tracker 初始化持有 Bridge 使用鎖至最後使用結束。受委派的匯出與驗證加入該次使用，獨立 CLI 及管理操作遇忙即拒絕。若無法確認子程序退出，保留使用標記並阻擋後續操作，請先確認相關程序已結束再人工檢查 `%LOCALAPPDATA%\YouTube Audio Downloader\cookie-bridge-download.lock.pending` 及 yt-dlp 管理目錄。成功匯出的檔案仍依原設計留在受限目錄，下次匯出前清除，不作跨工作認證快取。
+
+驗證目標須是明確的 YouTube 影片網址，回傳 ID 須與目標逐字相同（區分大小寫）。清單工作由 Downloader 選擇驗證影片。單一用戶端不支援 Cookie 的固定跳過警告不代表整個登入失效，仍須滿足其餘全部肯定條件。管理握手 v1 無法證明驗證器支援 v2。看到舊驗證器提示時，Source checkout 應使用配套原始碼重建 Host，Portable 則應使用同一版本的完整包。
+
+若出現中斷標記，先停止新工作，確認所有相關 Downloader、Monitor、Host 及 yt-dlp 已結束。無法辨識擁有者時維持阻擋。確認無使用者後，先保留標記供排查，只處理已核實屬於中斷工作的使用標記。不要清除更新交易標記或沿用前次認證。
 
 ## Task Scheduler
 
