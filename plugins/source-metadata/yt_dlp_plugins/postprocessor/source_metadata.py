@@ -8,7 +8,7 @@ from pathlib import Path
 
 from yt_dlp.dependencies import mutagen
 from yt_dlp.postprocessor.common import PostProcessor
-from yt_dlp.utils import ExtractorError, PostProcessingError
+from yt_dlp.utils import DownloadCancelled, ExtractorError, PostProcessingError
 
 if mutagen:
     from mutagen.flac import FLAC
@@ -52,11 +52,34 @@ def _safe_id(raw):
 class SourceAudioFilterPP(PostProcessor):
     """Discard unsafe pairs before evaluating the per-item priority selector."""
 
-    def __init__(self, downloader=None, preserve='true'):
+    def __init__(self, downloader=None, preserve='true', guard='off'):
         super().__init__(downloader)
+        self.guard = guard
+        if guard == 'resume':
+            self._downloader.params['yad_resume'] = True
+        self.next_index = None
         self._preserve = preserve == 'true'
 
     def run(self, info):
+        if self.guard != 'off':
+            # Abort the playlist even under --ignore-errors, before media or artwork.
+            if self.next_index is None:
+                self.identity = json.loads(os.environ.pop('YAD_PLAYLIST_GUARD'))
+                self.next_index = self.identity['From']
+            plan = self.identity
+            # An unavailable entry may be skipped before pre_process runs.
+            position = info.get('playlist_index')
+            offset = position - plan['First'] if type(position) is int else -1
+            if (info.get('playlist_id') != plan['Id']
+                    or info.get('playlist_count') != plan['Total']
+                    or type(position) is not int or position < self.next_index
+                    or not 0 <= offset < len(plan['Ids'])
+                    or info.get('id') != plan['Ids'][offset]):
+                self._downloader.to_stdout('__YAD_UNSAFE_PLAYLIST__')
+                raise DownloadCancelled()
+            if self.guard == 'resume' and position == plan['From']:
+                self._downloader.params['yad_resume_position'] = position
+            self.next_index = position + 1
         formats = info.get('formats')
         # yt-dlp may synthesize indexes or replace selector punctuation later.
         for fmt in formats or [info]:
@@ -330,13 +353,30 @@ class SourceMetadataPreparePP(SourceMetadataPP):
             paths = {path, final, Path(str(path) + '.part'), Path(str(path) + '.ytdl'),
                      Path(str(path) + '.part.ytdl')}
             for media in (path, final):
+                if self._downloader.params.get('yad_resume'):
+                    paths.update(Path(str(media) + ext) for ext in ('.part', '.ytdl', '.part.ytdl'))
                 for suffix in ('temp', 'orig'):
                     paths.add(media.with_suffix('.' + suffix + media.suffix))
             if self._preserve or target != 'wav':
                 for ext in ('png', 'jpg', 'jpeg', 'webp', 'avif'):
                     paths.add(path.with_suffix('.' + ext))
                     paths.add(path.with_suffix('.' + ext + '.part'))
-            if any(os.path.lexists(candidate) for candidate in paths):
+            # A retry can select another source format or title. Only reject
+            # collisions, never infer success or delete files from a name.
+            interrupted = self._downloader.params.get('yad_resume_position')
+            residual = False
+            if interrupted and info.get('playlist_index') == interrupted:
+                suffix = re.compile(r'^0*' + str(interrupted) + r' - .* \[[^\]]+\] \['
+                                    + re.escape(info['id']) + r'\]\.', re.DOTALL)
+                try:
+                    with os.scandir(path.parent) as entries:
+                        residual = any(suffix.match(entry.name) for entry in entries)
+                except OSError:
+                    residual = True
+            if residual or any(os.path.lexists(candidate) for candidate in paths):
+                if self._downloader.params.get('yad_resume'):
+                    self._downloader.to_stdout('__YAD_RESIDUAL__')
+                    raise DownloadCancelled()
                 _reject(info, 'destination already exists')
         tags, _standard, source_line, _format_id, _codec, _abr_display = self._source_details(info)
         for key, value in tags.items():

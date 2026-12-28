@@ -91,7 +91,17 @@ public static class VideoBatchFixture {
              Array.IndexOf(args, "webm>opus") < 0 || Array.IndexOf(args, "--embed-thumbnail") < 0 ||
              Array.IndexOf(args, "youtube:player_client=web_music") < 0)) return 91;
         if (id == "CONFLICT001") { Console.Error.WriteLine("ERROR: YAD destination already exists {\"id\":\"CONFLICT001\",\"playlist_index\":null}"); return 1; }
+        if (id.StartsWith("DENIED")) {
+            for(int repeat=0; repeat<3; repeat++) Console.Error.WriteLine("ERROR: unable to download video data: HTTP Error 403: Forbidden");
+            return 1;
+        }
         if (id == "FAILURE0001") { Console.Error.WriteLine("ERROR: Video unavailable"); return 1; }
+        if (Environment.GetEnvironmentVariable("YAD_EXPIRE_CHILD") == "1") {
+            Console.Error.WriteLine("WARNING: The provided YouTube account cookies are no longer valid.");
+            Console.Error.Flush();
+            Thread.Sleep(1800);
+            File.AppendAllText(trace, "unexpected-next\n");
+        }
         if (id == "AUTHERR0001") { Console.Error.WriteLine("WARNING: The provided YouTube account cookies are no longer valid."); return 1; }
         if (id == "PROVERR0001") { Console.Error.WriteLine("ERROR: bgutil PO Token Provider unavailable"); return 1; }
         if (id == "SKIPPED0001") { Console.WriteLine("[download] File has already been downloaded"); return 0; }
@@ -203,4 +213,16 @@ $result=Invoke-TestBatch @('CANCEL00001','SUCCESS0002') -Cancel
 Assert ($result.Result.Result -eq 'cancelled' -and $result.Result.Statistics.Items.Count -eq 1 -and
     $result.Result.Statistics.Success.Count -eq 0 -and $result.Result.Statistics.Failed.Count -eq 0 -and
     $result.Trace -notcontains 'child:SUCCESS0002' -and $script:providerStops -eq 1) 'cancelling active item preserves unstarted counts and releases resources'
+$result=Invoke-TestBatch @('DENIED00001','SUCCESS0001','DENIED00002','DENIED00003','DENIED00004','SUCCESS0002')
+Assert ($result.Result.Result -eq 'failed' -and $result.Result.Statistics.Success.Count -eq 1 -and
+    $result.Result.Statistics.Failed.Count -eq 4 -and $result.Trace -notcontains 'child:SUCCESS0002' -and
+    $result.Result.Statistics.StopCategory -eq 'Consecutive403') 'count terminal 403 once per child and reset after success'
+$env:YAD_EXPIRE_CHILD='1'
+try {
+    foreach($playlist in $true,$false){
+        $result=Invoke-TestBatch @('SUCCESS0001') -Playlist:$playlist
+        Assert ($result.Result.Result -eq 'failed' -and $result.Trace -notcontains 'unexpected-next' -and
+            $script:providerStops -eq 1) "expired credentials interrupt child playlist=$playlist"
+    }
+} finally { $env:YAD_EXPIRE_CHILD=$null }
 'Video batch PASS'

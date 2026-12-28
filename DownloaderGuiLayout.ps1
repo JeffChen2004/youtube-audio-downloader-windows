@@ -98,8 +98,23 @@ $urlBox = [Windows.Forms.TextBox]@{
 Add-DownloaderRow $input (New-DownloaderLabel 'YouTube 網址（每行一個）')
 Add-DownloaderRow $input $urlBox
 $videoScope = [Windows.Forms.RadioButton]@{ Text='單支／多支影片'; AutoSize=$true }
-$playlistCheck = [Windows.Forms.RadioButton]@{ Text='整份播放清單'; Checked=$true; AutoSize=$true }
+$playlistCheck = [Windows.Forms.RadioButton]@{ Text='播放清單'; Checked=$true; AutoSize=$true }
 Add-DownloaderRow $input (New-DownloaderActions @($videoScope,$playlistCheck))
+$allEntries = [Windows.Forms.RadioButton]@{ Text='全部下載'; Checked=$true; AutoSize=$true }
+$chooseEntries = [Windows.Forms.RadioButton]@{ Text='指定範圍'; AutoSize=$true }
+$scopeRow = New-DownloaderActions @($allEntries,$chooseEntries)
+Add-DownloaderRow $input $scopeRow
+$indexHint = New-DownloaderLabel '' 'muted'
+$useIndex = New-DownloaderButton '從此項開始'
+$indexRow = New-DownloaderActions @($indexHint,$useIndex)
+Add-DownloaderRow $input $indexRow
+$rangeStart = [Windows.Forms.TextBox]@{ AccessibleName='起始項目'; Text='1'; Width=78 }
+$rangeEnd = [Windows.Forms.TextBox]@{ AccessibleName='結束項目，留空至最後'; Width=78 }
+$rangeRow = New-DownloaderActions @((New-DownloaderLabel '起始項目'),$rangeStart,(New-DownloaderLabel '結束項目'),$rangeEnd)
+Add-DownloaderRow $input $rangeRow
+$rangeHint = New-DownloaderLabel '' 'muted'
+$rangeHint.MaximumSize = [Drawing.Size]::new(340,0)
+Add-DownloaderRow $input $rangeHint
 $urlInputSummary = New-DownloaderLabel '有效 0　重複 0　無效 0' 'muted'
 $urlInputProblem = New-DownloaderLabel '' 'muted'
 $urlInputProblem.MaximumSize = [Drawing.Size]::new(340,0)
@@ -383,7 +398,8 @@ function Update-DownloadGuiStatus($Statistics, [string]$Result = '') {
         $count=$Statistics.Items.Count
         $detailText=if ($Statistics.IsVideoBatch) {
             "已開始 $count／$total 項" + [Environment]::NewLine + "未執行 $($total - $count) 項"
-        } elseif ($total -gt 0) { "已發現 $count 項／來源回報 $total 項" } else { "已發現 $count 項" }
+        } elseif ($Statistics.RangeProgress) { $Statistics.RangeProgress }
+        elseif ($total -gt 0) { "已發現 $count 項／來源回報 $total 項" } else { "已發現 $count 項" }
     } else { $detailText='尚無下載工作' }
     if ($Statistics.Unknown.Count -or $Statistics.Cancelled.Count) {
         $detailText="取消 $($Statistics.Cancelled.Count)／無法確認 $($Statistics.Unknown.Count)" +

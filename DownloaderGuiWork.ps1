@@ -19,7 +19,7 @@ function Resolve-SingleDownloadUrl([string]$Text) {
         }
     }
     if (-not $videoId) {
-        throw '單支模式需要包含明確影片 ID 的 YouTube 影片網址。純播放清單請勾選「下載整份播放清單」。'
+        throw '單支模式需要包含明確影片 ID 的 YouTube 影片網址。純播放清單請選擇「播放清單」。'
     }
     return "https://www.youtube.com/watch?v=$videoId"
 }
@@ -41,9 +41,7 @@ function Get-GuiDownloadInput([string]$Text, [bool]$WholePlaylist) {
                     $uri.Host -notin @('youtube.com','www.youtube.com','m.youtube.com','music.youtube.com','youtu.be')) {
                     throw '請輸入 YouTube 網址。'
                 }
-                if ($uri.Query -notmatch '(?:\?|&)list=[A-Za-z0-9_-]+(?:&|$)') {
-                    [void](Resolve-SingleDownloadUrl $line)
-                }
+                if (!(Get-PlaylistLocation $line -AllowVideo)) { throw '無法辨識播放清單。' }
                 # Count exact repeats for display, but keep every line for the single-input guard.
                 if (-not $seen.Add($line)) { $duplicates++ }
                 $urls.Add($line)
@@ -57,15 +55,77 @@ function Get-GuiDownloadInput([string]$Text, [bool]$WholePlaylist) {
         $numbers = @($invalid | Select-Object -First 8) -join '、'
         if ($invalid.Count -gt 8) { $numbers += ' 等' }
         if ($WholePlaylist) { "第 ${numbers} 行無效，請輸入 YouTube 影片或播放清單網址。" }
-        else { "第 ${numbers} 行缺少有效影片 ID。純播放清單請選擇「整份播放清單」。" }
-    } elseif ($WholePlaylist -and $urls.Count -gt 1) { '整份播放清單模式一次只接受一個網址。' }
+        else { "第 ${numbers} 行缺少有效影片 ID。純播放清單請選擇「播放清單」。" }
+    } elseif ($WholePlaylist -and $urls.Count -gt 1) { '播放清單模式一次只接受一個網址。' }
     elseif (-not $urls.Count) { '請貼上影片或播放清單網址。' }
     [pscustomobject]@{ Urls=$urls.ToArray(); ValidCount=$seen.Count; DuplicateCount=$duplicates; InvalidCount=$invalid.Count; Problem=$problem }
+}
+
+function Get-PlaylistLocation([string]$Text, [switch]$AllowVideo) {
+    $uri=$null
+    if (!$Text -or $Text -match '[\r\n\\]' -or ![uri]::TryCreate($Text.Trim(),[UriKind]::Absolute,[ref]$uri) -or
+        $uri.Scheme -notin 'http','https' -or !$uri.IsDefaultPort -or $uri.UserInfo) { return }
+    $playlistPage=$uri.Host -in 'youtube.com','www.youtube.com','m.youtube.com','music.youtube.com' -and
+        $uri.AbsolutePath -ceq '/playlist'
+    if (!$playlistPage) { try { [void](Resolve-SingleDownloadUrl $Text) } catch { return } }
+    $query = [Collections.Specialized.NameValueCollection]::new([StringComparer]::Ordinal)
+    foreach ($part in ($uri.Query -replace '^\?', '').Split('&')) {
+        $pair = $part -split '=',2
+        $query.Add([Net.WebUtility]::UrlDecode($pair[0]),[Net.WebUtility]::UrlDecode([string]$pair[1]))
+    }
+    $list = $query['list']
+    if ($null -eq $list -and $AllowVideo -and !$playlistPage) { return [pscustomobject]@{Id=$null;Index=0} }
+    if ($list -cnotmatch '^[a-zA-Z0-9_-]+\z') { return }
+    $index = 0
+    if ($query['index'] -notmatch '^[0-9]+\z' -or ![int]::TryParse($query['index'],[ref]$index)) { $index=0 }
+    $mix=$list.StartsWith('RD',[StringComparison]::Ordinal)
+    if ($mix) { $index=0 }
+    [pscustomobject]@{Id=$list; Index=$index; Dynamic=$mix}
+}
+
+function Get-PlaylistRange([string]$First,[string]$Last) {
+    $start=0; $end=0
+    if ($First.Trim() -notmatch '^[0-9]+$' -or ![int]::TryParse($First.Trim(),[ref]$start) -or !$start) {
+        throw '起始項目請填入 1 至 2147483647 的整數。'
+    }
+    if ($Last.Trim()) {
+        if ($Last.Trim() -notmatch '^[0-9]+$' -or ![int]::TryParse($Last.Trim(),[ref]$end) -or !$end) {
+            throw '結束項目請填正整數，或留空至最後一項。'
+        }
+        if ($end -lt $start) { throw '結束項目不得小於起始項目。' }
+    }
+    $spec = "$start" + ':' + $(if ($end) { "$end" } else { '' })
+    $hint = if ($end) { "將下載第 $start 至 $end 項，最多 $($end-$start+1) 項。" }
+            else { "將下載第 $start 項至最後一項（結束留空）。" }
+    @{Start=$start;End=$end;Spec=$spec;Hint=$hint}
 }
 
 function Update-GuiDownloadInput {
     if (-not $urlInputSummary) { return }
     $inputState = Get-GuiDownloadInput $urlBox.Text $playlistCheck.Checked
+    $location=Get-PlaylistLocation $urlBox.Text.Trim()
+    # Never switch an invalid/incomplete selection to an unrestricted download.
+    if ($Script:RangeListId -and $location.Id -and !$location.Dynamic -and $Script:RangeListId -cne $location.Id) {
+        $Script:RangeListId=$null
+        $allEntries.Checked=$true
+        $rangeStart.Text='1'
+        $rangeEnd.Clear()
+    }
+    if ($location.Id -and !$location.Dynamic) { $Script:RangeListId=$location.Id }
+    $scopeRow.Visible=$playlistCheck.Checked
+    $indexRow.Visible=[bool]($playlistCheck.Checked -and $location.Index)
+    $indexHint.Text=if ($location.Index) { "偵測到網址指定第 $($location.Index) 項" } else { '' }
+    $specified=$playlistCheck.Checked -and $chooseEntries.Checked
+    $rangeRow.Visible=$specified
+    $rangeHint.Visible=$specified
+    if ($specified) {
+        try {
+            if (!$location) { throw '指定範圍需要含有效 list 的播放清單網址。' }
+            if ($location.Dynamic) { throw '動態 Mix 沒有穩定序號，不支援指定範圍。' }
+            $rangeHint.Text=(Get-PlaylistRange $rangeStart.Text $rangeEnd.Text).Hint
+        }
+        catch { $rangeHint.Text=$_.Exception.Message }
+    }
     $urlInputSummary.Text = "有效 $($inputState.ValidCount)　重複 $($inputState.DuplicateCount)　無效 $($inputState.InvalidCount)"
     $urlInputProblem.Text = [string]$inputState.Problem
     $urlInputProblem.Visible = [bool]($urlBox.Text.Trim() -and $inputState.Problem)
@@ -73,7 +133,7 @@ function Update-GuiDownloadInput {
 
 function Update-GuiDownloadAdmission {
     $busy = $null -ne $Script:GuiDownloadCoordinator.Work
-    foreach ($control in @($probeButton,$trackAddButton,$maintenanceImport,$maintenanceExport,
+    foreach ($control in @($scopeRow,$rangeRow,$indexRow,$playlistCheck,$videoScope,$urlBox,$probeButton,$trackAddButton,$maintenanceImport,$maintenanceExport,
         $taskApplyButton,$taskRemoveButton,$taskRunNowButton,$taskRefreshButton,$updateButton,$cookieBridgeManage)) {
         $control.Enabled = -not $busy
     }
@@ -130,10 +190,21 @@ function Start-SelectedGuiDownload {
         $wholePlaylist = [bool]$playlistCheck.Checked
         $inputState = Get-GuiDownloadInput $urlBox.Text $wholePlaylist
         if ($inputState.Problem) { throw $inputState.Problem }
+        $range=$null
+        $target=$inputState.Urls[0]
+        $location=if ($wholePlaylist) { Get-PlaylistLocation $target }
+        if ($wholePlaylist -and $chooseEntries.Checked) {
+            $location=Get-PlaylistLocation $target
+            if (!$location) { throw '指定範圍需要含有效 list 的播放清單網址。' }
+            if ($location.Dynamic) { throw '動態 Mix 沒有穩定序號，不支援指定範圍。' }
+            $range=Get-PlaylistRange $rangeStart.Text $rangeEnd.Text
+            $target="https://www.youtube.com/playlist?list=$($location.Id)"
+        }
         $destination = $folderBox.Text.Trim()
         if ($destination) { $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($destination) }
         Start-GuiDownloadWork @{
-            Url=$inputState.Urls[0]; Urls=$inputState.Urls; Playlist=$wholePlaylist; Destination=$destination
+            ResumeId=$(if ($location.Id -and !$location.Dynamic) { $location.Id })
+            Url=$target; Range=$range; Urls=$inputState.Urls; Playlist=$wholePlaylist; Destination=$destination
             Format=$formatBox.SelectedItem.ToString().ToLowerInvariant()
             QualityMode=$qualityModeBox.SelectedItem.ToString(); Quality=$qualityBox.SelectedItem.ToString()
             Authentication=(Get-SelectedAuthenticationContext)
@@ -209,10 +280,15 @@ function Receive-GuiDownloadWork {
         $Script:TrackerBatchActive = $false
         $Script:DownloadState = 'Idle'
     }
-    $message = if ($stopped -or $model.Result -eq 'cancelled') { '使用者已取消' }
+    $message = if ($model.Statistics.StopCategory -eq 'Consecutive403') { '連續 403，已停止' }
+        elseif ($model.Statistics.StopCategory -eq 'Provider') { '下載服務異常，已停止' }
+        elseif ($model.Statistics.StopCategory -eq 'UnsafeResume') { '無法安全繼續，請查看紀錄' }
+        elseif ($model.Statistics.StopCategory) { '認證失敗，已停止' }
+        elseif ($stopped -or $model.Result -eq 'cancelled') { '使用者已取消' }
         elseif ($model.Statistics.Unknown.Count) { '部分結果無法確認' }
         elseif ($model.Result -eq 'failed' -and $model.Statistics.Success.Count) { '部分下載失敗' }
         elseif ($model.Result -eq 'failed') { '下載有錯誤' }
+        elseif ($model.Result -eq 'completed' -and !$model.Statistics.Items.Count -and $model.Statistics.RangeProgress) { '範圍內沒有項目' }
         elseif ($model.Result -eq 'completed' -and $model.Statistics.WarningSeen -and $model.Statistics.Success.Count) { '下載完成，過程中有警告。' }
         elseif ($model.Result -eq 'completed') { '下載已完成' }
         else { '無可下載項目' }

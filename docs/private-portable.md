@@ -1,6 +1,8 @@
 # Downloader 私人 Portable
 
-Phase 7H 日常使用固定的私人 Portable 目錄，Source checkout 可獨立保留。原地升級先停止工作並備份舊 Manifest 所列產品及 Manifest 本身。核對新包後只替換產品白名單，保留 data、downloads、工具與第三方依賴。回退時恢復原產品，另行移出僅新版新增的產品檔。多檔更新無跨檔原子性。切換後由使用者核對 Extension 位置及 Host 登錄。
+Phase 7I 從 7H 升級時，請一併核對 Downloader、GUI、Monitor 及來源 Metadata plugin 的 Manifest 雜湊。一般 GUI 固定清單可指定含首尾的範圍，使用 Cookie Bridge 時可在安全條件下自動接續一次。若 Host 仍指向候選版，先保留該目錄，由使用者在正式版重新註冊並檢查連線。相容且已啟用的擴充功能可沿用。
+
+日常使用固定的私人 Portable 目錄，Source checkout 可獨立保留。原地升級先停止工作並備份舊 Manifest 所列產品及 Manifest 本身。核對新包後只替換產品白名單，保留 data、downloads、工具與第三方依賴。回退時恢復原產品，另行移出僅新版新增的產品檔。多檔更新無跨檔原子性。切換後由使用者核對 Extension 位置及 Host 登錄。
 將完整 ZIP 解壓至目前帳號可寫入的新目錄，雙擊 `YouTubeAudioDownloader.exe`。Launcher 使用 Windows 內建 PowerShell 5.1，平常只顯示 Downloader GUI，啟動錯誤可改用同目錄的 `啟動下載器.cmd` 查看主控台。Execution Policy 參數只套用到當次 PowerShell 行程，仍受群組原則約束。
 
 ## 首次使用

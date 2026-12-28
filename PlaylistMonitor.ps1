@@ -1,4 +1,4 @@
-<#
+﻿<#
   Headless entry point for tracked playlist checks.
   Intended for manual CLI use and a future Windows Task Scheduler job.
 #>
@@ -101,7 +101,25 @@ function Invoke-MonitorPlaylistWorker([string]$ConfigPath) {
         if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) {
             return [pscustomobject]@{ Success=$false; NewVideosDownloaded=0; NoChange=$false; Reason="worker 未產生結果（exit code $($process.ExitCode)）" }
         }
-        $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+        # Never coerce malformed JSON into a partial success count.
+        $raw = Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8
+        $invalid = 'Headless 結果格式或退出碼不一致，未採計下載數。'
+        if ($raw -notmatch '^\s*\{') { throw $invalid }
+        try { $result = $raw | ConvertFrom-Json -ErrorAction Stop } catch { throw $invalid }
+        foreach ($field in 'success','download_success','requires_attention','rename_requested','winforms_loaded','no_change') {
+            if ($result.$field -isnot [bool]) { throw $invalid }
+        }
+        foreach ($field in 'new_videos_downloaded','failed_items','skipped_items') {
+            $count = $result.$field
+            if (($count -isnot [int] -and $count -isnot [long]) -or $count -lt 0 -or $count -gt [int]::MaxValue) { throw $invalid }
+        }
+        if ($process.ExitCode -notin 0,1 -or $result.success -ne ($process.ExitCode -eq 0) -or
+            $result.download_success -ne $result.success -or $result.status -isnot [string] -or
+            $result.status -cne @('completed','failed')[$process.ExitCode] -or
+            $result.reason -isnot [string] -or $result.rename_requested -or $result.requires_attention -or
+            $result.rename_results -isnot [array] -or $result.rename_results.Count -or
+            ($result.success -and $result.failed_items) -or
+            $result.no_change -ne ($result.success -and $result.new_videos_downloaded -eq 0)) { throw $invalid }
         if ([bool]$result.winforms_loaded) {
             return [pscustomobject]@{ Success=$false; NewVideosDownloaded=0; NoChange=$false; Reason='Headless worker 意外載入 WinForms。' }
         }
@@ -163,13 +181,21 @@ try {
         foreach ($item in $enabledItems) {
             $checked++
             $result = Invoke-MonitorPlaylistWorker $item.Path
+            # A failed playlist can have finalized outputs before its stop.
+            $newVideos += $result.NewVideosDownloaded
             if ($result.Success) {
                 $succeeded++
-                $newVideos += $result.NewVideosDownloaded
                 if ($result.NoChange) { $noChange++ }
             } else {
                 $failed++
                 Write-MonitorLine "[Monitor] Playlist failed: $($item.Configuration.playlist_title): $($result.Reason)"
+                # Preserve the existing headless envelope. Only exact worker stop reasons halt dispatch.
+                if ($result.Reason -cin @('帳號 Cookie 已失效，已停止下載。請重新登入後再試。',
+                    '認證資料無法使用，已停止下載。請檢查登入設定。','Chrome Cookie database 無法存取',
+                    '連續三個不同項目回報 HTTP 403，已停止下載。請檢查網路與存取權限。')) {
+                    Write-MonitorLine '[Monitor] 已停止派送後續追蹤工作。'
+                    break
+                }
             }
         }
 

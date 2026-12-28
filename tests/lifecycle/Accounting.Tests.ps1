@@ -11,7 +11,7 @@ $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($sourcePath, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw 'Downloader parser errors' }
 # Load actual function definitions, without executing startup, GUI, or persistence.
-foreach ($name in @('New-DownloadStatistics', 'Get-DownloadItemKey', 'Test-BrowserCookieDatabaseLocked',
+foreach ($name in @('New-DownloadStatistics', 'Register-DownloadStart', 'Get-DownloadItemKey', 'Test-BrowserCookieDatabaseLocked',
                     'Resolve-DownloadResults', 'Write-PreferredFormatSelectionLog', 'Write-DownloadProcessLine',
                     'Get-DownloadFormatCounts', 'Get-SourceFormatEvidence',
                     'Write-DownloadSummary', 'Get-DownloadJobProjection', 'Complete-DownloadSession')) {

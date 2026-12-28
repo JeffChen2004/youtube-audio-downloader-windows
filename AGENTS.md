@@ -17,6 +17,7 @@
 ## Authentication and download contract
 
 - Authentication is fail-closed. When the selected Cookie file, browser authentication, or Cookie Bridge export or validation fails, stop the affected job; do not retry anonymously, reuse stale credentials, or silently switch authentication modes.
+- Only ordinary GUI fixed playlists using Cookie Bridge may recover once from confirmed mid-download expiry. Require confirmed tree exit, fresh export and full validation, identical selected playlist snapshot and per-item identity checks before writing. Preserve completed evidence across attempts. Never apply this to Tracker or noninteractive jobs.
 - Preserve-source mode selects formats independently for every item using `774 > 141 > 251 > original-audio fallback`.
 - In preserve-source mode, keep original audio: formats 774 and 251 may be remuxed from WebM to Opus, while format 141 remains AAC/M4A. Audio encoding is allowed only in the explicit re-encode mode.
 - Preserve-source downloads use the authenticated `web_music` path and managed PO Token provider. Provider failure must not silently downgrade the client or source quality.

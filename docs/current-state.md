@@ -2,6 +2,13 @@
 
 ## Current Work
 
+- **Phase 7I** 使用者已驗收 GUI、範圍、進度、取消、快照及長清單下載。7I-4A 以十進位解析補零的原始序號，保留身分及連續性檢查。修正版在真實環境的自然失效接續為 NOT_TRIGGERED，接續證據來自離線整合及故障注入。
+
+- **Phase 7I-3** 一般 GUI 固定播放清單搭配 Cookie Bridge 時，使用一次 flat-playlist 查詢取得本次位置與影片 ID。每次快照限 60 秒、262144 字元，最多保留 1500 項。快照不完整時停用接續。下載期間確認 Cookie 失效後，確認舊程序退出，至多重新匯出及驗證一次。重查原範圍，逐項於 pre_process 比對清單 ID、總數、原始位置與影片 ID。第二次失效、身分不符或檔案衝突時停止。兩次結果按原始位置及影片 ID 合併。線上清單異動未驗證。
+
+- **Phase 7I-2** 一般 GUI 播放清單預設全部下載，可指定含首尾的範圍，終點留空表示到最後。網址位置須按「從此項開始」才套用。使用 yt-dlp `--playlist-items`，依 `playlist_index` 保留原始檔名與標籤序號，分開統計來源總數、執行範圍與已辨識項目。Tracker、Headless、Monitor 不接收 GUI 範圍。
+- **隔離驗收** yt-dlp 2026.11.23 與 2026.12.22.232701 的 175 項合成清單均保留 106～108 原始序號。已驗證本機靜音輸出、標籤、衝突拒絕和隔離 WinForms。這些合成案例未驗證真實清單變動或私人影片。
+
 - **Phase 7H** 日常入口為私人 Portable。多網址每行一支，依影片 ID 保留首次出現順序，同批共用準備。Tracker 補齊限已保存的目標，替換時保留 Archive。統計區分成功、跳過、失敗、取消、未執行及無法確認。Archive 有紀錄仍可能有必要後處理失敗。
 - **使用者驗收** 7H-6 在真實 Chrome／Premium 環境完成保留來源、批次衝突後繼續及 MP3 重新編碼。三份實測檔均可完整解碼，封面、影片 ID 及來源 774 相符。歷史 MP3 警告原因未知。使用者確認 7H-6A 複驗通過。
 - **隔離驗證** 7H-6A 深淺主題及兩種尺寸的狀態框在取樣期間均未改變尺寸。LogPrivacy 32、Accounting 32、VideoBatch 21 及 Host 協定 10 項通過。高 DPI 與 Clean Windows 尚未驗收。私人 Binary 未核准公開分發。
@@ -62,6 +69,7 @@
 
 ## Next Likely Step
 
-- 下一階段為 Phase 8 — Portfolio Documentation & Presentation，尚未開始。
+- 後續觀察自然失效接續、未分類警告、Bridge 匯出與 Provider 準備等待時間。Headless／Monitor 維持非互動停止，失敗時仍保留可信的部分成功數。
+- Phase 8 — Portfolio Documentation & Presentation 維持暫停。
 
 - 實際換機或升級時依 [Portable 升級契約](private-portable.md#升級及換機) 備份與驗證新路徑，再由使用者確認 Bridge／Extension／排程切換。

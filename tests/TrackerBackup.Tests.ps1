@@ -199,6 +199,23 @@ public static class TrackerWriterFixture {
     public static void Main(string[] args) {
         string archive = args[Array.IndexOf(args, "--download-archive") + 1];
         string signal = Environment.GetEnvironmentVariable("TRACKER_FIXTURE_SIGNAL");
+        if (Environment.GetEnvironmentVariable("YAD_TEST_EXPIRY") == "1") {
+            File.AppendAllText(signal + ".runs", "run\n");
+            for (int n=1; n<=105; n++) {
+                string identity = "{\"id\":\"v" + n + "\",\"playlist_index\":" + n + "}";
+                Console.WriteLine("[download] Downloading item " + n + " of 175");
+                Console.WriteLine("__YAD_ITEM_START__" + identity.Replace("}",",\"format_id\":\"" + (n == 105 ? "251" : "774") + "\"}"));
+                Console.WriteLine("__YAD_FINALIZED__" + identity);
+                Console.WriteLine("__YAD_ITEM_SUCCESS__" + identity);
+            }
+            Console.Out.Flush();
+            Thread.Sleep(400);
+            for (int n=0; n<4; n++) Console.Error.WriteLine("WARNING: The provided YouTube account cookies are no longer valid.");
+            Console.Error.Flush();
+            Thread.Sleep(5000);
+            File.AppendAllText(signal + ".runs", "unexpected-next\n");
+            return;
+        }
         File.AppendAllText(archive, "youtube first\n");
         File.WriteAllText(signal, "writing");
         for (int i = 0; i < 300 && !File.Exists(signal + ".done"); i++) Thread.Sleep(50);
@@ -274,4 +291,32 @@ try {
     Assert ($LASTEXITCODE -eq 1 -and ($monitorOutput -join "`n") -like '*yt-dlp is busy*' -and
         (Get-FileHash -LiteralPath $workerPaths.ArchivePath).Hash -ceq $archiveHash) 'Monitor worker cannot start yt-dlp under a version writer lease'
 } finally { $heldVersionGate.Dispose() }
+$env:YAD_TEST_EXPIRY='1'
+try {
+    $c.auth_mode='CookieFile'
+    $c.cookie_file_path=$cookie
+    $c.last_success_at='2021-01-01T00:00:00Z'
+    $c.last_checked_at=$null
+    Save-TrackedPlaylistConfiguration $c $workerPaths.ConfigPath
+    $resultFile=Join-Path $EvidenceRoot 'expired-result.json'
+    $child=Start-FixtureWorker $resultFile
+    $stdout=$child.StandardOutput.ReadToEndAsync()
+    $stderr=$child.StandardError.ReadToEndAsync()
+    if(!$child.WaitForExit(30000)){ $child.Kill();throw 'expired worker timeout' }
+    $result=Get-Content $resultFile -Raw -Encoding UTF8|ConvertFrom-Json
+    Assert ($child.ExitCode -eq 1 -and !$result.success -and !$result.winforms_loaded -and
+        $result.new_videos_downloaded -eq 105 -and $result.reason -match 'Cookie 已失效') 'expiry fails actual headless worker without losing completed items'
+    $child.Dispose()
+    $saved=Read-FixtureTracker PL_WORKER
+    Assert ($saved.last_checked_at -and $saved.last_success_at -eq $c.last_success_at) 'expiry preserves tracker success time'
+    $other=New-TrackedPlaylistConfiguration PL_WORKER2 'https://www.youtube.com/playlist?list=PL_WORKER2' 'second' $folder @{Mode='CookieFile';CookiePath=$cookie} '重新編碼' 'opus' '192K'
+    Save-TrackedPlaylistConfiguration $other (Get-TrackedPlaylistStatePaths PL_WORKER2).ConfigPath
+    $monitorOutput = & (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $monitorPath -CheckAll
+    $exit=$LASTEXITCODE
+    $runs=@(Get-Content ($env:TRACKER_FIXTURE_SIGNAL+'.runs'))
+    Assert ($exit -eq 1 -and $runs.Count -eq 2 -and $runs -notcontains 'unexpected-next' -and
+        ($monitorOutput -join ' ') -match 'Checked: 1' -and
+        ($monitorOutput -join ' ') -match 'New videos downloaded: 105') 'Monitor stops dispatch after expired worker'
+    Assert ((Get-FileHash -LiteralPath $workerPaths.ArchivePath).Hash -eq $archiveHash) 'expiry does not rewrite Archive'
+} finally { $env:YAD_TEST_EXPIRY=$null }
 "Tracker backup PASS: $checks assertions"
