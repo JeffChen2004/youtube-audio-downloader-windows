@@ -227,6 +227,9 @@ foreach ($item in @(@('Success','成功'),@('Skipped','跳過'),@('Failed','失�
     $i++
 }
 Add-DownloaderRow $statusPanel $countStrip
+$pendingButton=New-DownloaderButton '查看待處理項目'
+$pendingButton.Visible=$false
+Add-DownloaderRow $statusPanel $pendingButton
 $cancelButton = New-DownloaderButton '暫停'
 $resumeButton = New-DownloaderButton '繼續'
 $endButton = New-DownloaderButton '結束下載' 'danger'

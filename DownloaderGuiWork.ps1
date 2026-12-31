@@ -138,6 +138,7 @@ function Update-GuiDownloadAdmission {
         $control.Enabled = -not $busy
     }
     $startButton.Enabled = -not $busy -and -not (Test-MusicRenamerGuiBusy $Script:RenamerGuiSession)
+    if ($pendingButton) { $pendingButton.Enabled=$startButton.Enabled }
     $trackCheckButton.Enabled = $startButton.Enabled
     Update-TrackerSelectionDetails
     Update-MusicRenamerGuiControls
@@ -153,6 +154,10 @@ function Start-GuiDownloadWork([hashtable]$Request) {
     }
     $engine = [PowerShell]::Create()
     try {
+        if ($Request.Playlist -and !$Request.ManualSelection -and !$Request.TrackerPaths) {
+            $Request.OriginalSettings=$Request.Clone()
+            if (!$Request.Destination) { $Request.OriginalSettings.Destination=$OutputRoot }
+        }
         $channel = @{
             Request=$Request
             Events=[Collections.Concurrent.ConcurrentQueue[object]]::new()
@@ -282,9 +287,16 @@ function Receive-GuiDownloadWork {
     }
     $message = if ($model.Statistics.StopCategory -eq 'Consecutive403') { '連續 403，已停止' }
         elseif ($model.Statistics.StopCategory -eq 'Provider') { '下載服務異常，已停止' }
+        elseif ($model.Statistics.RecoveryAttempted -and !$stopped -and !$model.Statistics.RecoveryStarted) {
+            if ($model.Statistics.RecoveryValidated) { '認證成功，未接續下載' }
+            else { '重新認證未通過' }
+        }
+        elseif ($model.Statistics.RecoveryStarted -and $model.Statistics.StopCategory -eq 'AuthenticationExpired') { '認證再次失效，已停止' }
+        elseif ($model.Statistics.RecoveryStarted -and $model.Result -eq 'completed') { '已接續並完成下載' }
         elseif ($model.Statistics.StopCategory -eq 'UnsafeResume') { '無法安全繼續，請查看紀錄' }
         elseif ($model.Statistics.StopCategory) { '認證失敗，已停止' }
         elseif ($stopped -or $model.Result -eq 'cancelled') { '使用者已取消' }
+        elseif ($model.Statistics.PartialCompleted) { '已接續，部分項目需確認' }
         elseif ($model.Statistics.Unknown.Count) { '部分結果無法確認' }
         elseif ($model.Result -eq 'failed' -and $model.Statistics.Success.Count) { '部分下載失敗' }
         elseif ($model.Result -eq 'failed') { '下載有錯誤' }
@@ -294,6 +306,111 @@ function Receive-GuiDownloadWork {
         else { '無可下載項目' }
     Update-DownloadGuiStatus $model.Statistics $message
     if ($model.Closing) { $form.Close(); return }
+    if ($work.Request.Playlist -and !$work.Request.TrackerPaths -and $pendingButton) { Complete-PlaylistReview $work.Request }
     if ($work.Request.TrackerPaths) { Refresh-TrackedPlaylistGrid }
     Update-GuiDownloadAdmission
 }
+
+$Script:PendingPlaylists=[Collections.Generic.List[object]]::new()
+
+function Complete-PlaylistReview($Request) {
+    if ($Request.ManualSelection) {
+        foreach($pos in $Request.Resolved) {
+            foreach($entry in $Request.ManualSelection) {
+                if ($entry.Position -eq $pos) { [void]$Request.Batch.Rows.Remove($entry) }
+            }
+        }
+        if (!$Request.Batch.Rows.Count) { [void]$Script:PendingPlaylists.Remove($Request.Batch) }
+        Write-Log "本次補下載已確認 $($Request.Resolved.Count) 項，原工作仍待處理 $($Request.Batch.Rows.Count) 項。"
+    } elseif ($Request.PendingRows.Count) {
+        $Script:PendingPlaylists.Add(@{Rows=$Request.PendingRows;Settings=$Request.OriginalSettings
+            Map=$Request.OriginalMap;Time=(Get-Date -Format 'HH:mm:ss')})
+    }
+    $pendingButton.Visible=$Script:PendingPlaylists.Count -gt 0
+}
+
+function Show-PendingPlaylist {
+    if ($Script:GuiDownloadCoordinator.Work -or !$Script:PendingPlaylists.Count) { return }
+    $dialog=[Windows.Forms.Form]@{Text='待處理項目';Font=$form.Font;StartPosition='CenterParent'
+        Size=[Drawing.Size]::new(900,520);MinimumSize=[Drawing.Size]::new(710,380);ShowInTaskbar=$false;AutoScaleMode='Font'}
+    $layout=New-DownloaderTable 1 15
+    $dialog.Controls.Add($layout)
+    $choices=for($i=0;$i -lt $Script:PendingPlaylists.Count;$i++){
+        $batch=$Script:PendingPlaylists[$i]
+        "工作 $($i+1)　$($batch.Time)　待處理 $($batch.Rows.Count) 項"
+    }
+    $jobs=New-DownloaderChoice @($choices) 310 ($Script:PendingPlaylists.Count-1)
+    $all=New-DownloaderButton '全選'
+    $none=New-DownloaderButton '取消全選'
+    Add-DownloaderRow $layout (New-DownloaderActions @($jobs,$all,$none))
+    $grid=[Windows.Forms.DataGridView]@{Dock='Fill';AllowUserToAddRows=$false;AllowUserToDeleteRows=$false
+        RowHeadersVisible=$false;SelectionMode='FullRowSelect';MultiSelect=$false;AutoSizeColumnsMode='Fill'
+        AutoSizeRowsMode='AllCells';ColumnHeadersHeightSizeMode='AutoSize';AccessibleName='待處理項目'}
+    $grid.DefaultCellStyle.WrapMode='True'
+    $grid.RowTemplate.MinimumHeight=32
+    [void]$grid.Columns.Add([Windows.Forms.DataGridViewCheckBoxColumn]@{Name='Pick';HeaderText='選取';FillWeight=46})
+    foreach ($col in @(@('Index','原序號',66),@('Song','歌曲名稱',185),@('State','狀態',82),@('Why','原因',225))) {
+        [void]$grid.Columns.Add([Windows.Forms.DataGridViewTextBoxColumn]@{Name=$col[0];HeaderText=$col[1]
+            FillWeight=$col[2];ReadOnly=$true;SortMode='NotSortable'})
+    }
+    Add-DownloaderRow $layout $grid 100
+    $notice=New-DownloaderLabel '只保留至程式關閉。補下載會重新驗證，既有檔案不會覆寫。' 'muted'
+    Add-DownloaderRow $layout $notice
+    $retry=New-DownloaderButton '補下載選取項目' 'primary'
+    $copy=New-DownloaderButton '複製待處理清單'
+    $open=New-DownloaderButton '開啟輸出資料夾'
+    $close=New-DownloaderButton '關閉'
+    Add-DownloaderRow $layout (New-DownloaderActions @($retry,$copy,$open,$close))
+    $dialog.CancelButton=$close
+    $refresh={
+        $grid.Rows.Clear()
+        $grid.Tag=$Script:PendingPlaylists[$jobs.SelectedIndex]
+        foreach ($entry in ($grid.Tag.Rows|Sort-Object { [int]$_.Position })) {
+            $pos=if($entry.Position){[string]$entry.Position}else{'—'}
+            $title=if($entry.Title){$entry.Title}else{'（未取得名稱）'}
+            $n=$grid.Rows.Add([object[]]@($false,$pos,$title,$entry.State,$entry.Reason))
+            $grid.Rows[$n].Tag=$entry
+            $grid.Rows[$n].Cells[0].ReadOnly=!$entry.Eligible
+        }
+        $retry.Enabled=$false
+    }
+    $jobs.Add_SelectedIndexChanged($refresh)
+    & $refresh
+    $grid.Add_CurrentCellDirtyStateChanged({
+        if ($grid.IsCurrentCellDirty) { [void]$grid.CommitEdit([Windows.Forms.DataGridViewDataErrorContexts]::Commit) }
+    })
+    $grid.Add_CellValueChanged({
+        if ($grid.RowCount -eq 0) { return }
+        $retry.Enabled=$false
+        foreach($line in $grid.Rows){if($line.Tag.Eligible -and $line.Cells[0].Value){$retry.Enabled=$true;break}}
+    })
+    $all.Add_Click({foreach($line in $grid.Rows){$line.Cells[0].Value=[bool]$line.Tag.Eligible}})
+    $none.Add_Click({foreach($line in $grid.Rows){$line.Cells[0].Value=$false}})
+    $copy.Add_Click({
+        $lines=foreach($line in $grid.Rows){ (1..4 | ForEach-Object { $line.Cells[$_].Value }) -join '　' }
+        try { [Windows.Forms.Clipboard]::SetText(($lines -join [Environment]::NewLine)); $notice.Text='已複製本工作待處理清單。' }
+        catch { $notice.Text='無法使用剪貼簿，請稍後再試。' }
+    })
+    $open.Add_Click({
+        try {
+            $dir=$grid.Tag.Settings.Destination
+            if (![IO.Directory]::Exists($dir)) {throw 'missing'}
+            Start-Process explorer.exe -ArgumentList ('"'+$dir+'"')
+        } catch { $notice.Text='無法開啟原輸出資料夾。' }
+    })
+    $retry.Add_Click({
+        $selected=@(foreach($line in $grid.Rows){if($line.Tag.Eligible -and $line.Cells[0].Value){$line.Tag}})
+        if (!$selected.Count) { return }
+        $job=$grid.Tag.Settings.Clone()
+        $job.Batch=$grid.Tag
+        $job.OriginalMap=$grid.Tag.Map
+        $job.ManualSelection=$selected
+        $dialog.Tag=$job
+        $dialog.DialogResult='OK'
+    })
+    Set-DownloaderWindowTheme $dialog
+    try {
+        if ($dialog.ShowDialog($form) -eq 'OK' -and $dialog.Tag) { Start-GuiDownloadWork $dialog.Tag }
+    } finally { $dialog.Dispose() }
+}
+if ($pendingButton) { $pendingButton.Add_Click({ Show-PendingPlaylist }) }

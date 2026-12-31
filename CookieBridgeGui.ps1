@@ -49,6 +49,10 @@ function Update-CookieBridgeView {
     if ($view.Details.Text -cne $text) { $view.Details.Text = $text }
     $view.Message.Text = Protect-DownloaderLog $view.MessageText
     $view.Refresh.Enabled = -not $busy
+    if ($view.CheckDrain) {
+        $view.CheckDrain.Enabled = !$busy -and (Test-CookieBridgeGuiIdle)
+        $view.Recover.Enabled = $view.CheckDrain.Enabled -and !!$view.Ticket
+    }
     $view.Install.Enabled = (-not $busy -and $status.ExeState -eq 'Ready' -and
         $registration.State -ne 'Unknown' -and (Test-CookieBridgeGuiIdle))
     $view.Diagnose.Enabled = ($view.Install.Enabled -and $registration.State -eq 'Current')
@@ -67,13 +71,25 @@ function Start-CookieBridgeGuiWork([string]$Kind) {
         $runner = {
             param($Root,$Kind,$Identity)
             $ErrorActionPreference='Stop'
+            if ($Kind -in 'InspectDrain','RecoverDrain') {
+                . (Join-Path $Root 'YtDlpVersionManager.ps1')
+                return Invoke-DrainInspection $Identity
+            }
             . (Join-Path $Root 'CookieBridgeManagement.ps1')
             Invoke-CookieBridgeManagementWork $Root $Kind $Identity
         }
-        [void]$engine.AddScript($runner.ToString()).AddArgument($AppRoot).AddArgument($Kind).AddArgument([string]$view.Status.Identity)
-        $view.Work = @{ Engine=$engine; Handle=$engine.BeginInvoke() }
+        $identity=switch ($Kind) {
+            InspectDrain {''}
+            RecoverDrain {$view.Ticket}
+            default {$view.Status.Identity}
+        }
+        $view.Ticket=$null
+        [void]$engine.AddScript($runner.ToString()).AddArgument($AppRoot).AddArgument($Kind).AddArgument([string]$identity)
+        $view.Work = @{ Kind=$Kind; Engine=$engine; Handle=$engine.BeginInvoke() }
         $view.Connection = 'Unconfirmed'
         $view.MessageText = switch ($Kind) {
+            InspectDrain {'正在檢查下載安全收尾…'}
+            RecoverDrain {'正在重新核對並復原…'}
             Install {'正在註冊並重讀狀態…'}
             Diagnose {'正在等待 Chrome Extension 握手（約 45 秒）…'}
             default {'正在讀取 Cookie Bridge 狀態…'}
@@ -93,10 +109,15 @@ function Receive-CookieBridgeGuiWork {
     $view.Timer.Stop()
     try {
         $result = $work.Engine.EndInvoke($work.Handle) | Select-Object -Last 1
-        if (-not $result -or -not $result.Status) { throw 'Missing management status' }
-        $view.Status = $result.Status
-        $view.Connection = $result.Connection
-        $view.MessageText = $result.Message
+        if ($work.Kind -in 'InspectDrain','RecoverDrain' -and $result.State) {
+            if ($result.State -eq 'Recoverable') { $view.Ticket=$result.Ticket }
+            $view.MessageText=$result.Message
+        } else {
+            if (-not $result -or -not $result.Status) { throw 'Missing management status' }
+            $view.Status = $result.Status
+            $view.Connection = $result.Connection
+            $view.MessageText = $result.Message
+        }
     } catch {
         $view.Status = $null
         $view.Connection = 'Unconfirmed'
@@ -148,15 +169,23 @@ function Show-CookieBridgeManagement {
     $diagnose=New-DownloaderButton 'Bridge 連線檢查'
     $refresh=New-DownloaderButton '重新整理'
     Add-DownloaderRow $layout (New-DownloaderActions @($install,$diagnose,$refresh))
+    $checkDrain=New-DownloaderButton '檢查安全收尾'
+    $recover=New-DownloaderButton '安全復原'
+    $checkDrain.Add_Click({ Start-CookieBridgeGuiWork 'InspectDrain' })
+    $recover.Add_Click({
+        if ($Script:CookieBridgeView.Ticket -and !$Script:CookieBridgeView.Work) {
+            Start-CookieBridgeGuiWork 'RecoverDrain'
+        }
+    })
     $folder=New-DownloaderButton '開啟 Extension 資料夾'
     $close=New-DownloaderButton '關閉'
-    Add-DownloaderRow $layout (New-DownloaderActions @($folder,$close))
+    Add-DownloaderRow $layout (New-DownloaderActions @($checkDrain,$recover,$folder,$close))
     $dialog.CancelButton = $close
     $timer = [Windows.Forms.Timer]@{Interval=120}
     $Script:CookieBridgeView = @{
         Dialog=$dialog; Timer=$timer; Work=$null; Closing=$false; Status=$null
         Connection='Unconfirmed'; MessageText=''; Details=$details
-        Message=$message; Refresh=$refresh; Install=$install; Diagnose=$diagnose
+        Message=$message; CheckDrain=$checkDrain; Recover=$recover; Ticket=$null; Refresh=$refresh; Install=$install; Diagnose=$diagnose
     }
     $timer.Add_Tick({ Receive-CookieBridgeGuiWork })
     $dialog.Add_Shown({ Start-CookieBridgeGuiWork 'Refresh' })

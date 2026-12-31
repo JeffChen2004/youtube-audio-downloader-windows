@@ -44,6 +44,27 @@ namespace YtAudioDownloader {
         public bool Started { get; private set; }
         public bool TagDiagnostics;
         private volatile bool outputDone, errorDone;
+        public volatile bool OutputEOF, ErrorEOF;
+        public volatile string OutputFault="None", ErrorFault="None";
+        private readonly object finishLock=new object();
+        private IDisposable heldReceipt;
+        // A reader can still own its pipe after the bounded wait. Keep the
+        // receipt exclusive until both readers leave, without blocking the UI.
+        public void ReleaseAfterReaders(IDisposable receipt) {
+            lock(finishLock) {
+                if(outputDone && errorDone) receipt.Dispose();
+                else heldReceipt=receipt;
+            }
+        }
+        void Finished(bool err) {
+            lock(finishLock) {
+                if (err) errorDone=true; else outputDone=true;
+                if(outputDone && errorDone && heldReceipt!=null) {
+                    try { heldReceipt.Dispose(); } catch { StreamFailure=true; }
+                    heldReceipt=null;
+                }
+            }
+        }
         public bool JoinStreams(int timeout) {
             var timer = Stopwatch.StartNew();
             while (!(outputDone && errorDone)) {
@@ -78,10 +99,16 @@ namespace YtAudioDownloader {
             public IntPtr reserved, desktop, title;
             public int x,y,w,h,cols,rows,fill,flags;
             public short show,padding;
-            public IntPtr data,input,output,error;
+            public IntPtr data,input,output,error,attributes;
         }
         [StructLayout(LayoutKind.Sequential)]
         struct Created { public IntPtr process, thread; public int pid, tid; }
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool InitializeProcThreadAttributeList(IntPtr list,int count,int flags,ref IntPtr size);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool UpdateProcThreadAttribute(IntPtr list,int flags,IntPtr key,IntPtr value,IntPtr size,IntPtr previous,IntPtr result);
+        [DllImport("kernel32.dll")]
+        static extern void DeleteProcThreadAttributeList(IntPtr list);
         [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
         static extern bool CreateProcessW(string file, StringBuilder command, IntPtr ps, IntPtr ts,
             bool inherit, int flags, string environment, string cwd, ref Startup startup, out Created handles);
@@ -89,24 +116,40 @@ namespace YtAudioDownloader {
         [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr p, uint code);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
         public volatile bool StreamFailure;
+        public volatile bool UnfinishedLine;
+        public bool OutputDone { get { return outputDone; } }
+        public bool ErrorDone { get { return errorDone; } }
         void Pump(AnonymousPipeServerStream pipe, bool err) {
             var thread = new System.Threading.Thread(delegate() {
                 try {
-                    using (var reader = new StreamReader(pipe, Console.OutputEncoding)) {
-                        var buffer = new char[4096];
+                    var encoding=(Encoding)Console.OutputEncoding.Clone();
+                    encoding.DecoderFallback=DecoderFallback.ExceptionFallback;
+                    using (pipe) {
+                        var decoder=encoding.GetDecoder();
+                        var bytes=new byte[4096];
+                        var buffer=new char[encoding.GetMaxCharCount(bytes.Length)];
                         var line = new StringBuilder();
                         int n;
-                        while ((n=reader.Read(buffer,0,buffer.Length)) > 0) {
+                        while (true) {
+                            int count=pipe.Read(bytes,0,bytes.Length);
+                            // Framework StreamReader may silently drop a partial
+                            // multibyte sequence at EOF. Flush explicitly.
+                            n=decoder.GetChars(bytes,0,count,buffer,0,count==0);
+                            if(count==0 && n==0) break;
                             for (int i=0;i<n;i++) {
                                 if (buffer[i]=='\n') { Emit(line.ToString().TrimEnd('\r'),err); line.Length=0; }
                                 else if (Limit==0 || line.Length<Limit) line.Append(buffer[i]);
                                 else Overflow=true;
                             }
                         }
-                        if (line.Length>0) Emit(line.ToString(),err);
+                        if(err) ErrorEOF=true; else OutputEOF=true;
+                        if (line.Length>0) { UnfinishedLine=true; Emit(line.ToString(),err); }
                     }
-                } catch { StreamFailure=true; }
-                finally { if (err) errorDone=true; else outputDone=true; }
+                } catch(Exception ex) {
+                    StreamFailure=true;
+                    string kind=ex is DecoderFallbackException ? "Encoding" : ex is IOException ? "IO" : "Reader";
+                    if(err) ErrorFault=kind; else OutputFault=kind;
+                } finally { Finished(err); }
             });
             thread.IsBackground=true;
             thread.Start();
@@ -128,10 +171,23 @@ namespace YtAudioDownloader {
             var si = new Startup { size=Marshal.SizeOf(typeof(Startup)), flags=256,
                 output=output.ClientSafePipeHandle.DangerousGetHandle(), error=error.ClientSafePipeHandle.DangerousGetHandle() };
             Created h = new Created();
+            IntPtr bytes=IntPtr.Zero, handles=IntPtr.Zero;
+            bool initialized=false;
             try {
-                // CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED
+                // STARTUPINFOEX: never import another launch's pipe writers.
+                InitializeProcThreadAttributeList(IntPtr.Zero,1,0,ref bytes);
+                if(bytes==IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
+                si.attributes=Marshal.AllocHGlobal(bytes);
+                initialized=InitializeProcThreadAttributeList(si.attributes,1,0,ref bytes);
+                if(!initialized) throw new System.ComponentModel.Win32Exception();
+                handles=Marshal.AllocHGlobal(2*IntPtr.Size);
+                Marshal.WriteIntPtr(handles,si.output);
+                Marshal.WriteIntPtr(handles,IntPtr.Size,si.error);
+                if(!UpdateProcThreadAttribute(si.attributes,0,new IntPtr(0x20002),handles,
+                    new IntPtr(2*IntPtr.Size),IntPtr.Zero,IntPtr.Zero))
+                    throw new System.ComponentModel.Win32Exception();
                 if (!CreateProcessW(info.FileName,new StringBuilder("\""+info.FileName+"\" "+info.Arguments),
-                    IntPtr.Zero,IntPtr.Zero,true,0x08000404,env.ToString(),null,ref si,out h))
+                    IntPtr.Zero,IntPtr.Zero,true,0x08080404,env.ToString(),null,ref si,out h))
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
                 output.DisposeLocalCopyOfClientHandle();
                 error.DisposeLocalCopyOfClientHandle();
@@ -146,6 +202,9 @@ namespace YtAudioDownloader {
                 output.Dispose(); error.Dispose();
                 throw;
             } finally {
+                if(initialized) DeleteProcThreadAttributeList(si.attributes);
+                if(si.attributes!=IntPtr.Zero) Marshal.FreeHGlobal(si.attributes);
+                if(handles!=IntPtr.Zero) Marshal.FreeHGlobal(handles);
                 if (h.thread!=IntPtr.Zero) CloseHandle(h.thread);
                 if (h.process!=IntPtr.Zero) CloseHandle(h.process);
             }
@@ -491,16 +550,20 @@ function Publish-DownloadWorkerStatus([string]$State, $Statistics, [string]$Resu
         $prefix=if ($resumeJob.Attempt -and $State -ne 'Idle') { $resumeJob.Prefix }
         $Statistics = @{
             ExpectedTotal=$Statistics.ExpectedTotal
-            RangeProgress=$Statistics.RangeProgress
+            RangeProgress=$(if ($prefix -and !$resumeJob.Started) { "已保留 $($prefix.Success.Count) 項成功結果" } else { $Statistics.RangeProgress })
             IsVideoBatch=[bool]$Statistics.IsVideoBatch
             Items=@{Count=$Statistics.Items.Count}
             Success=@{Count=$Statistics.Success.Count+$prefix.Success.Count}
             Skipped=@{Count=$Statistics.Skipped.Count+$prefix.Skipped.Count}
             Failed=@{Count=$Statistics.Failed.Count+$prefix.Failed.Count}
-            Unknown=@{Count=$Statistics.Unknown.Count}
+            Unknown=@{Count=$Statistics.Unknown.Count+$(if ($prefix -and $resumeJob.Isolated) {$resumeJob.Isolated} else {0})}
             Cancelled=@{Count=$Statistics.Cancelled.Count}
             WarningSeen=$Statistics.WarningSeen
             StopCategory=$Statistics.JobFailureCategory
+            RecoveryValidated=[bool]$resumeJob.Validated
+            PartialCompleted=[bool]$resumeJob.PartialCompleted
+            RecoveryStarted=[bool]$resumeJob.Started
+            RecoveryAttempted=[bool]$resumeJob.Attempt
         }
     }
     $Script:GuiDownloadWorker.Events.Enqueue(@{ Kind='Status'; State=$State; Statistics=$Statistics; Result=$Result })
@@ -514,7 +577,7 @@ function Enter-CookieBridgeDownloadLease {
         $path = Join-Path $directory 'cookie-bridge-download.lock'
         $handle = [IO.FileStream]::new($path,'OpenOrCreate','ReadWrite','Read',4096,'DeleteOnClose')
         try {
-            if ([IO.File]::Exists("$path.pending")) { throw '先前 Bridge 子程序結束狀態不明，請先確認程序與鎖定狀態。' }
+            if ([IO.Directory]::GetFileSystemEntries($directory,"cookie-bridge-download.lock.pending").Length) { throw '先前 Bridge 子程序結束狀態不明，請先確認程序與鎖定狀態。' }
             $owner = [guid]::NewGuid()
             $handle.Write($owner.ToByteArray(),0,16)
             $handle.Flush()
@@ -888,6 +951,7 @@ function Invoke-CookieBridgeExport {
             # downloader fail-closed even if an unexpected bridge version does not.
             if (Test-Path -LiteralPath $CookieBridgeCookieFile) { Remove-Item -LiteralPath $CookieBridgeCookieFile -Force }
             $message = if ($result.Stderr -ccontains 'Cookie export failed: timed out waiting for Chrome extension') {
+                if ($resumeJob.Attempt) { $resumeJob.Reason='ReauthenticationTimeout' }
                 '等候擴充功能回應逾時。請確認 Chrome 已開啟，並到工具與維護檢查 Bridge 連線與註冊位置。'
             } elseif ($result.Stderr -ccontains 'Cookie Bridge command failed: Cookie Bridge is busy or its coordination lock is unavailable.') {
                 'Bridge 正忙碌或無法取得使用鎖，請等候其他工作完成。'
@@ -941,19 +1005,28 @@ function Resolve-AuthenticationContextValue($context, [string]$ValidationUrl, [b
 
     Set-DownloadPhase $(if ($resumeJob.Attempt) {'重新取得 Chrome Cookie'} else {'等待 Chrome 回應'})
     Write-Log '正在等待 Chrome Cookie Bridge 回應。'
+    if ($resumeJob.Attempt) { $resumeJob.Reason='CookieExportFailed' }
     $exportClock = if ($Script:GuiDownloadWorker) { [Diagnostics.Stopwatch]::StartNew() }
     try { $export = Invoke-CookieBridgeExport }
-    finally { Write-DownloadTiming 'CookieExport' $exportClock }
+    finally { Write-DownloadTiming $(if ($resumeJob.Attempt) {'ReauthenticationCookieExport'} else {'CookieExport'}) $exportClock }
     if (-not $export.Success) {
         throw "Cookie Bridge 匯出失敗：$($export.Error)"
     }
-    if ($resumeJob.Attempt) { $resumeJob.Exported=$true }
+    if ($resumeJob) {
+        $resumeJob.SinceExport=[Diagnostics.Stopwatch]::StartNew()
+        Assert-DownloadNotCancelled
+        if ($resumeJob.Attempt) {
+            $resumeJob.Reason='LoginValidationFailed'
+            Write-Log '正在重新確認 YouTube 登入及 Premium 資格。'
+        }
+    }
     Set-DownloadPhase $(if ($resumeJob.Attempt) {'重新驗證登入與資格'} else {'驗證登入與資格'})
     Write-Log '已取得本次認證資料，正在驗證 YouTube 登入與 Premium 資格。'
     $validationClock = if ($Script:GuiDownloadWorker) { [Diagnostics.Stopwatch]::StartNew() }
     try {
         $validation = Test-CookieBridgeAuthentication (Get-CookieBridgeValidationUrl $ValidationUrl) $RequirePremium
-    } finally { Write-DownloadTiming 'LoginValidation' $validationClock }
+    } finally { Write-DownloadTiming $(if ($resumeJob.Attempt) {'ReauthenticationValidation'} else {'LoginValidation'}) $validationClock }
+    if ($resumeJob.Attempt -and $validation.ExitCode -eq 6) { $resumeJob.Reason='ReauthenticationTimeout' }
     if (!$validation.LoginConfirmed) {
         if ($validation.InvalidCookies) { throw 'yt-dlp 回報本次帳號 Cookie 已失效，請在 Chrome 重新登入後再試。' }
         if ($validation.ExitCode -eq 6) { throw '登入驗證逾時，請檢查網路後重試。' }
@@ -964,6 +1037,7 @@ function Resolve-AuthenticationContextValue($context, [string]$ValidationUrl, [b
     }
     if ($validation.PremiumConfirmed) { Write-Log '本次登入與 Premium 資格已確認。' }
     elseif ($RequirePremium) {
+        if ($resumeJob.Attempt) { $resumeJob.Reason='PremiumValidationFailed' }
         Write-Log '[Auth] Premium not confirmed'
         throw '目前的保留來源品質模式需要 Premium 驗證，但本次未能確認 Premium。'
     }
@@ -971,6 +1045,7 @@ function Resolve-AuthenticationContextValue($context, [string]$ValidationUrl, [b
         Write-Log '[Auth] Authentication validation failed'
         throw "Cookie Bridge authentication validation failed (exit code $($validation.ExitCode))。"
     }
+    if ($resumeJob) { $resumeJob.SinceValidation=[Diagnostics.Stopwatch]::StartNew() }
     return [pscustomobject]@{ Mode = 'CookieBridge'; CookiePath = $export.CookiePath; Browser = ''; CookieCount = $export.CookieCount }
 }
 
@@ -1532,10 +1607,19 @@ function New-DownloadStatistics {
         ReportedTotal = $null
         InconsistentTotal = $false
         JobWarning = $false
+        ItemTitles = @{}
+        SourceLists = @{}
+        BoundaryPositions = [Collections.Generic.List[int]]::new()
+        BoundaryInvalid = $false
+        BoundaryVerified = $false
         ExpirySignals = 0
         VerifiedRemaining = $null
         TrustedExpiry = $false
         TreeExited = $false
+        Drained = $false
+        DrainOnly = $false
+        FatalConflict = $false
+        GuardFailure = $null
         UnsafeResume = $false
         Transport403 = $false
         ForbiddenIds = [Collections.Generic.HashSet[string]]::new()
@@ -1587,7 +1671,7 @@ function Get-DownloadItemKey($Item) {
 
 function Test-SelectedPosition($Statistics, $Position) {
     $range=$Statistics.Range
-    if ($null -ne $Position -and [long]$Position -ge $range.Start -and
+    if ((!$range.Positions -or $range.Positions -contains [int]$Position) -and $null -ne $Position -and [long]$Position -ge $range.Start -and
         (!$range.End -or [long]$Position -le $range.End)) { return $true }
     $Statistics.OtherVideoError=$true
     $Statistics.InconsistentTotal=$true
@@ -1602,6 +1686,16 @@ function Set-RangeRunTotal($s,$Count) {
 }
 
 function Register-DownloadStart($s, $key, $item) {
+    # Both markers use stdout. A later boundary cannot authorize an earlier start.
+    if ($s.Range.Positions -and !$s.BoundaryPositions.Count) { $s.BoundaryInvalid=$true }
+    if ($s.BoundaryPositions.Count) {
+        $position=$s.BoundaryPositions[$s.BoundaryPositions.Count-1]
+        if ($key -cne "playlist:$position" -or $s.SelectedByItem.ContainsKey($key) -or
+            $item.n_entries -notmatch '^[1-9][0-9]{0,8}$' -or [int]$item.n_entries -ne $resumeJob.Map.Ids.Count -or
+            $item.playlist_count -notmatch '^[1-9][0-9]{0,8}$' -or [int]$item.playlist_count -ne $resumeJob.Map.Total) {
+            $s.BoundaryInvalid=$true
+        }
+    }
     if (!$s.SelectedByItem.ContainsKey($key)) { $s.ActiveKey = $key }
     if ($s.Range) {
         Set-RangeRunTotal $s $item.n_entries
@@ -1612,6 +1706,7 @@ function Register-DownloadStart($s, $key, $item) {
             $s.ReportedTotal=[int]$item.playlist_count
         }
         $ordinal=$pos-$s.Range.Start+1
+        if ($s.Range.Positions) { $ordinal=[array]::IndexOf($s.Range.Positions,[int]$pos)+1 }
         if ($s.PositionKey -and $s.PositionKey -ne $key) { $s.InconsistentTotal=$true }
         $source=if ($s.ReportedTotal -and !$s.InconsistentTotal) { "／$($s.ReportedTotal)" }
         $run=if ($s.ExpectedTotal -and !$s.InconsistentTotal) { "／$($s.ExpectedTotal)" }
@@ -1652,7 +1747,7 @@ function Resolve-DownloadResults($s, [bool]$Stopped, [bool]$ProcessFailed) {
         $source=if ($null -ne $s.ListedCount) { $s.ListedCount } else { $s.ReportedTotal }
         if ($null -ne $source) {
             $last=if ($s.Range.End -and $s.Range.End -lt $source) { $s.Range.End } else { $source }
-            $s.RangeCount=[Math]::Max(0L,([long]$last-$s.Range.Start+1))
+            $s.RangeCount=if ($s.Range.Positions) { $s.Range.Positions.Count } else { [Math]::Max(0L,([long]$last-$s.Range.Start+1)) }
             if ($s.ExpectedTotal -and $s.ExpectedTotal -ne $s.RangeCount) { $s.InconsistentTotal=$true }
         } elseif ($s.ExpectedTotal) { $s.RangeCount=$s.ExpectedTotal }
         if ($s.Range.End -and $s.RangeCount -gt ($s.Range.End-$s.Range.Start+1)) { $s.InconsistentTotal=$true }
@@ -1691,7 +1786,8 @@ function Resolve-DownloadResults($s, [bool]$Stopped, [bool]$ProcessFailed) {
         if ($s.Failed.Contains($key)) { [void]$s.Skipped.Remove($key); continue }
         if ($s.Skipped.Contains($key) -and !$s.SelectedByItem.ContainsKey($key)) { continue }
         [void]$s.Skipped.Remove($key)
-        $uncertain = $ambiguous -or $s.AmbiguousIds.Contains($s.VideoIds[$key])
+        $uncertain = $ambiguous -or $s.AmbiguousIds.Contains($s.VideoIds[$key]) -or
+            ($s.Range.Positions -and ($s.BoundaryInvalid -or !$s.BoundaryVerified))
         if (!$uncertain -and $s.SelectedByItem.ContainsKey($key) -and $s.Finalized.Contains($key) -and $s.Finished.Contains($key)) {
             [void]$s.Success.Add($key)
         } elseif ($Stopped -and !$uncertain -and !$s.Finished.Contains($key) -and !$s.Finalized.Contains($key) -and
@@ -1743,6 +1839,8 @@ function Write-PreferredFormatSelectionLog([string]$Line, $Statistics = $null) {
                 return
             }
             $Statistics.VideoIds[$key] = [string]$item.id
+            if ($item.title -is [string]) { $Statistics.ItemTitles[$key]=($item.title -replace '[\p{Cc}\p{Cf}]',' ') }
+            $Statistics.SourceLists[$key]=$item.playlist_id
             Register-DownloadStart $Statistics $key $item
             $Statistics.SelectedByItem[$key] = $selectedId
             if ($Statistics.IsTracker -and $item.id -and $Statistics.TrackerNewIds.Add([string]$item.id)) {
@@ -1822,6 +1920,8 @@ function Write-DownloadProcessLine([string]$Line, [bool]$PreserveSource, $Statis
             }
             $Statistics.VideoIds[$key] = [string]$item.id
             $selectedId = Get-SourceFormatEvidence $item
+            if ($item.title -is [string]) { $Statistics.ItemTitles[$key]=($item.title -replace '[\p{Cc}\p{Cf}]',' ') }
+            $Statistics.SourceLists[$key]=$item.playlist_id
             Register-DownloadStart $Statistics $key $item
             $Statistics.SelectedByItem[$key] = $selectedId
             if (!$PreserveSource -and $selectedId -match '^[\w.-]+$' -and $selectedId -ne 'NA') {
@@ -1874,6 +1974,7 @@ function Write-DownloadProcessLine([string]$Line, [bool]$PreserveSource, $Statis
     if ($Line -match '^\[download\]\s+Downloading item\s+(\d+)\s+of\s+(\d+)') {
         if ($Statistics.Range) {
             $pos=[long]$Statistics.Range.Start+[long]$Matches[1]-1
+            if ($Statistics.Range.Positions) { $pos=$Statistics.Range.Positions[([int]$Matches[1]-1)] }
             Set-RangeRunTotal $Statistics $Matches[2]
             if (!(Test-SelectedPosition $Statistics $pos)) {
                 $Statistics.PositionKey=$null
@@ -1983,7 +2084,8 @@ function Write-DownloadSummary($Statistics, [bool]$Stopped, [bool]$ProcessFailed
         if ($Statistics.Range) {
             $first=$Statistics.Range.Start
             $end=$Statistics.Range.End
-            if ($end) { Write-Log "下載範圍：第 $first 至 $end 項" }
+            if ($Statistics.Range.Positions) { Write-Log "補下載原始序號：$($Statistics.Range.Spec)" }
+            elseif ($end) { Write-Log "下載範圍：第 $first 至 $end 項" }
             else { Write-Log "下載範圍：第 $first 項至最後" }
             if ($Statistics.RangeCount -gt 0 -and $null -ne $reported -and (!$end -or $end -gt $reported)) {
                 Write-Log "實際範圍：第 $first 至 $reported 項"
@@ -2154,7 +2256,7 @@ function Stop-DownloadProcessTree {
 }
 
 function Drain-DownloadProcessOutput($Context) {
-    if (-not $Context -or -not $Context.LoggedProcess) { return }
+    if (!$Context -or !$Context.LoggedProcess -or $Context.Statistics.Settled) { return }
     $queuedLine = $null
     while ($Context.LoggedProcess.Lines.TryDequeue([ref]$queuedLine)) {
         $tagged=$Context.LoggedProcess.TagDiagnostics
@@ -2162,23 +2264,41 @@ function Drain-DownloadProcessOutput($Context) {
         if ($tagged) {
             $stderr=$queuedLine.StartsWith('E')
             $queuedLine=$queuedLine.Substring(1)
-            $expiry=$stderr -and $queuedLine -ceq 'WARNING: [youtube] The provided YouTube account cookies are no longer valid. They have likely been rotated in the browser as a security measure. For tips on how to effectively export YouTube cookies, refer to  https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies .'
+            if ($queuedLine.StartsWith('__YAD_BOUNDARY__',[StringComparison]::Ordinal)) {
+                $ledger=$Context.Statistics.BoundaryPositions
+                if ($stderr -or $queuedLine -cnotmatch '\A__YAD_BOUNDARY__([1-9][0-9]{0,8})\z' -or $ledger.Count -ge 1500) {
+                    $Context.Statistics.BoundaryInvalid=$true
+                } else { $ledger.Add([int]$Matches[1]) }
+                continue
+            }
+            $expiry=$stderr -and [string]::Equals($queuedLine,'WARNING: [youtube] The provided YouTube account cookies are no longer valid. They have likely been rotated in the browser as a security measure. For tips on how to effectively export YouTube cookies, refer to  https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies .',[StringComparison]::Ordinal)
             # Unknown diagnostic versions must still stop, but cannot authorize another export.
             if (!$expiry -and $stderr -and $queuedLine -match '^(?:WARNING|ERROR): (?:\[youtube(?::tab)?\] )?(?:[A-Za-z0-9_-]{11}: )?The provided YouTube account cookies are no longer valid\b') {
                 $Context.Statistics.UnsafeResume=$true
+                $Context.Statistics.FatalConflict=$true
                 $Context.Statistics.JobFailureCategory='AuthenticationExpired'
                 $Context.Statistics.JobFailureReason='收到 Cookie 失效提示，但無法確認格式。已停止，請檢查登入狀態。'
                 continue
             }
             if ($expiry) {
-                if ($Context.Statistics.JobFailureCategory -and $Context.Statistics.JobFailureCategory -ne 'AuthenticationExpired') { $Context.Statistics.UnsafeResume=$true }
+                if ($Context.Statistics.JobFailureCategory -and $Context.Statistics.JobFailureCategory -ne 'AuthenticationExpired') {
+                    $Context.Statistics.UnsafeResume=$true
+                    $Context.Statistics.FatalConflict=$true
+                }
+                if ($resumeJob -and !$Context.Statistics.TrustedExpiry) {
+                    Write-DownloadTiming 'ElapsedSinceCookieExport' $resumeJob.SinceExport
+                    Write-DownloadTiming 'ElapsedSinceLoginValidation' $resumeJob.SinceValidation
+                    Write-DownloadTiming 'ElapsedSinceDownloadStart' $Context.ItemClock
+                }
                 $Context.Statistics.TrustedExpiry=$true
             }
             if ($queuedLine -match '^(?:\[Source\w+\]\s+)?__YAD_(UNSAFE_PLAYLIST|RESIDUAL)__$') {
+                $Context.Statistics.GuardFailure=if ($Matches[1] -eq 'RESIDUAL') {'ResidualConflict'} else {'PlaylistChanged'}
                 $Context.Statistics.UnsafeResume=$true
                 $Context.Statistics.JobFailureCategory='UnsafeResume'
                 $Context.Statistics.JobFailureReason=if ($Matches[1] -eq 'RESIDUAL') {
-                    '重新認證已通過，但接續時發現檔案衝突或無法排除殘留檔案。請檢查輸出資料夾，原檔已保留。'
+                    if ($Context.Statistics.Range.Positions) { '補下載發現檔案衝突或無法排除殘留，已停止並保留原檔。' }
+                    else { '重新認證已通過，但接續時發現檔案衝突或無法排除殘留檔案。請檢查輸出資料夾，原檔已保留。' }
                 } else { '播放清單項目與快照不符，已停止。請核對清單順序。' }
                 Write-Log $Context.Statistics.JobFailureReason
                 continue
@@ -2193,7 +2313,7 @@ function Drain-DownloadProcessOutput($Context) {
         if ($Context.Authentication.Mode -and $Context.Authentication.Mode -ne 'None' -and
             ($expiry -or (!$tagged -and $queuedLine -match '^(?:WARNING|ERROR):.*provided YouTube account cookies are no longer valid\b'))) {
             $stats.JobFailureCategory = 'AuthenticationExpired'
-            $stats.JobFailureReason = if ($tagged) { '本次下載使用的 Cookie 已失效，已停止目前程序。' } else { '帳號 Cookie 已失效，已停止下載。請重新登入後再試。' }
+            $stats.JobFailureReason = if ($tagged) { '下載程序回報本次認證資料已失效，正在停止下載並保留已完成的結果。' } else { '帳號 Cookie 已失效，已停止下載。請重新登入後再試。' }
             if ($queuedLine -match '^WARNING:') { $stats.WarningSeen = $true; $stats.JobWarning = $true }
             if (!$expiry -and $queuedLine -match '^ERROR:\s+\[youtube\]\s+([\w-]+):') {
                 [void]$stats.ErrorIds.Add($Matches[1])
@@ -2439,24 +2559,82 @@ function Write-VideoBatchResult($Batch, [string]$Result) {
     Publish-DownloadWorkerStatus 'Idle' $statistics $Result
 }
 
+function Close-RecoveryResources($Job,$UseLease,$Provider,$Bridge) {
+    # One faulty release must not skip the other owners or erase the settled prefix.
+    $Job.Released=$false
+    $failed=$false
+    try { if ($UseLease) {
+        if ($Job.RetainUse) { Exit-YtDlpUse $UseLease -Uncertain; $failed=$true }
+        else { Exit-YtDlpUse $UseLease }
+    } } catch { $failed=$true }
+    try { if ($Provider) { Stop-PoTokenProvider } } catch { $failed=$true }
+    try { if ($Bridge) { $Bridge.Dispose() } } catch { $failed=$true }
+    $Job.Released=!($failed -or $Job.ProviderStopFailed)
+    if (!$Job.Released) { Write-Log '[Recovery] StopReason=ResourceCleanupFailed' }
+}
+
 function Complete-DownloadSession($Context) {
     if ($Context.Statistics.Settled) { return }
     $downloadTimer.Stop()
     # Close the owned job before joining redirected streams: a surviving child
     # can otherwise keep an inherited pipe open in a headless worker.
+    $receipt=$null
     if ($resumeJob) {
-        $Context.Statistics.TreeExited=[YtAudioDownloader.DownloadProcessController]::DrainJob($Script:DownloadJobHandle) -and $Context.LoggedProcess.JoinStreams(3000) -and !$Context.LoggedProcess.StreamFailure
-        if (!$Context.Statistics.TreeExited) {
-            [IO.File]::WriteAllText($Context.BridgeLease.Name+'.pending','download exit unknown')
-            [void](New-YtDlpUseMarker (Get-YtDlpManagementRoot $YtDlp))
-            $Context.Statistics.JobFailureCategory='UnsafeResume'
-            $Context.Statistics.JobFailureReason='無法確認程序已退出，已停止。'
-        }
+        $drainClock=[Diagnostics.Stopwatch]::StartNew()
+        $reader=$Context.LoggedProcess
+        $stats=$Context.Statistics
+        $exited=$Script:ActiveProcess.HasExited
+        $stats.TreeExited=$exited -and [YtAudioDownloader.DownloadProcessController]::DrainJob($Script:DownloadJobHandle)
+        $joined=$stats.TreeExited -and $reader.JoinStreams(3000)
     }
     Close-DownloadJob
-    # HasExited alone does not guarantee delivery of asynchronous stderr.
     if (!$resumeJob -and $Context.LoggedProcess -and $Script:ActiveProcess.HasExited) { $Script:ActiveProcess.WaitForExit() }
     Drain-DownloadProcessOutput $Context
+    if ($resumeJob) {
+        $stats.Drained=$joined -and $reader.OutputEOF -and $reader.ErrorEOF -and
+            !$reader.StreamFailure -and $reader.Lines.IsEmpty
+        $elapsed=$drainClock.ElapsedMilliseconds
+        Write-DownloadTiming 'OutputDrain' $drainClock
+        if ($stats.Drained) {
+            try { $Context.DrainReservation.CompleteClean() }
+            catch {
+                $resumeJob.RetainUse=$true
+                $stats.JobFailureCategory='UnsafeResume'
+                $stats.JobFailureReason='無法確認下載安全保護已解除。'
+                Write-Log '[Recovery] Pending=ReleaseFailed'
+            } finally { $Context.DrainReservation.Dispose() }
+        }
+        if (!$stats.Drained) {
+            $primary=if (!$stats.TreeExited) {'ProcessTreeNotExited'} elseif ($reader.StreamFailure) {'ReaderFault'} elseif (!$joined) {'ReaderTimeout'} else {'QueueIncomplete'}
+            $attempt=1+[int][bool]$resumeJob.Attempt
+            Write-Log "[Recovery] OutputDrainIncomplete Primary=$primary MediaAttempt=$attempt Exited=$exited TreeExited=$($stats.TreeExited) StdoutDone=$($reader.OutputDone) StderrDone=$($reader.ErrorDone) StdoutEOF=$($reader.OutputEOF) StderrEOF=$($reader.ErrorEOF) OutFault=$($reader.OutputFault) ErrFault=$($reader.ErrorFault) Queued=$($reader.Lines.Count) DrainMs=$elapsed JoinLimitMs=3000 Stop=$([bool]$Script:GuiDownloadWorker.Stop.IsSet)"
+            try {
+                Initialize-DrainReceipt
+                $receipt=$Context.DrainReservation
+                $receipt.BindTool($YtDlp)
+            } catch {
+                # Never truncate a preexisting marker. Retain the original use
+                # marker when the independent pair could not be established.
+                # The Bridge reservation predates media launch. Never retry
+                # a failed path check with an unguarded file operation.
+                $resumeJob.RetainUse=$true
+                Write-Log '[Recovery] Pending=Unconfirmed'
+            }
+            $stats.DrainOnly=(!$stats.FatalConflict -and (!$stats.JobFailureCategory -or $stats.JobFailureCategory -eq 'AuthenticationExpired'))
+            $stats.JobFailureCategory='UnsafeResume'
+            $stats.JobFailureReason='無法完整核對程序輸出，請到 Cookie Bridge 管理檢查安全收尾。'
+            Write-Log $stats.JobFailureReason
+        }
+    }
+    if ($resumeJob.Boundary -and !$Context.LoggedProcess.UnfinishedLine -and $Context.LoggedProcess.Lines.IsEmpty) {
+        $Context.Statistics.BoundaryVerified=Test-PlaylistBoundary $resumeJob.Boundary $Context.Statistics
+    }
+    if ($Context.Statistics.Range.Positions -and $Context.Statistics.Items.Count -and
+        (!$Context.Statistics.BoundaryVerified -or $Context.Statistics.BoundaryInvalid) -and
+        !$Context.Statistics.JobFailureCategory -and !$Script:DownloadCancelled) {
+        $Context.Statistics.JobFailureCategory='UnsafeResume'
+        $Context.Statistics.JobFailureReason='補下載寫入界線無法確認，已保留待處理項目。'
+    }
     if ($Context.ProviderFailure -and !$Context.Statistics.JobFailureCategory) {
         $Context.Statistics.JobFailureCategory = 'Provider'
         $Context.Statistics.JobFailureReason = '下載服務發生錯誤，已停止下載。'
@@ -2496,15 +2674,36 @@ function Complete-DownloadSession($Context) {
             Write-Log "下載結束，yt-dlp 結束代碼：$($Script:ActiveProcess.ExitCode)"
         }
     } finally {
-        if ($Context.YtDlpLease) { Exit-YtDlpUse $Context.YtDlpLease }
-        if ($Context.ProviderSession) { Stop-PoTokenProvider }
-        if ($Context.BridgeLease) { $Context.BridgeLease.Dispose() }
         if ($resumeJob) {
+            Close-RecoveryResources $resumeJob $Context.YtDlpLease $Context.ProviderSession $Context.BridgeLease
+            try { $Script:ActiveProcess.Dispose() }
+            catch { Write-Log '[Recovery] ProcessDisposeFailed'; $resumeJob.Released=$false }
+            if (!$resumeJob.Released -and !$Context.Statistics.JobFailureCategory) {
+                $Context.Statistics.JobFailureCategory='UnsafeResume'
+                $Context.Statistics.JobFailureReason='無法確認下載服務或使用鎖已安全釋放。'
+                $processFailed=$true
+            }
             Resolve-DownloadResults $Context.Statistics $Script:DownloadCancelled $processFailed
+            if ($receipt) {
+                try {
+                    if ($resumeJob.Released -and !$Context.ProviderFailure -and $stats.TreeExited -and $stats.Settled) {
+                        $receipt.Seal()
+                        Write-Log '[Recovery] Pending=Sealed Cleanup=Released'
+                    } else { Write-Log '[Recovery] Pending=Unknown' }
+                } catch { Write-Log '[Recovery] Pending=Unconfirmed' }
+                finally { $reader.ReleaseAfterReaders($receipt) }
+            }
             $resumeJob.Result=$Context.Statistics
             $resumeJob.Failed=$processFailed
-            if ($Context.ProviderFailure -or $resumeJob.ProviderStopFailed) { $Context.Statistics.UnsafeResume=$true }
+            if ($Context.ProviderFailure) { $resumeJob.Released=$false }
+            if (!$resumeJob.Released -or !$Context.Statistics.Drained) { $Context.Statistics.UnsafeResume=$true }
         } else {
+            if ($Context.YtDlpLease) { Exit-YtDlpUse $Context.YtDlpLease }
+            if ($Context.ProviderSession) { Stop-PoTokenProvider }
+            if ($Context.BridgeLease) { $Context.BridgeLease.Dispose() }
+            if ($Script:GuiDownloadWorker -and $Context.PlaylistRequested -and !$Context.TrackerConfiguration) {
+                Publish-PlaylistReview $Script:GuiDownloadWorker.Request $Context.Statistics $null
+            }
             Write-DownloadSummary $Context.Statistics $Script:DownloadCancelled $processFailed $Context.PlaylistRequested
             $jobProjection = Get-DownloadJobProjection $Context.Statistics $Script:DownloadCancelled $processFailed
             if ($Script:GuiDownloadWorker) { Publish-DownloadWorkerStatus 'Idle' $Context.Statistics $jobProjection.status }
@@ -2574,8 +2773,8 @@ function Update-DownloadSession {
         if (((Get-Date) - $context.ExitObservedAt).TotalMilliseconds -lt 300) { return }
         Complete-DownloadSession $context
     } catch {
-        Write-Log "[Download] Monitor error: $($_.Exception.Message)"
-        Stop-DownloadForProviderFailure $context "下載監控失敗：$($_.Exception.Message)"
+        Write-Log '[Download] MonitorFailure'
+        Stop-DownloadForProviderFailure $context '下載監控失敗，已要求安全停止。'
     }
 }
 
@@ -2604,21 +2803,48 @@ function Invoke-PreparedDownload {
     $loggedProcess.CaptureSplitStreams = $false
     $loggedProcess.TagDiagnostics=[bool]$resumeJob
     $psi.EnvironmentVariables.Remove('YAD_PLAYLIST_GUARD')
-    if ($resumeJob.Map) { $psi.EnvironmentVariables['YAD_PLAYLIST_GUARD']=ConvertTo-Json -InputObject $resumeJob.Map -Compress }
+    if ($resumeJob.Map) {
+        $plan=@{}
+        foreach ($field in $resumeJob.Map.Keys) { $plan[$field]=$resumeJob.Map[$field] }
+        if (!$resumeJob.Attempt) {
+            $resumeJob.Boundary=New-PlaylistBoundary $plan.Ids.Count
+            if ($plan.Positions -and !$resumeJob.Boundary) { throw '無法建立補下載寫入保護。' }
+            if ($resumeJob.Boundary) { $plan.BoundaryV3=$resumeJob.Boundary.Name }
+        }
+        $psi.EnvironmentVariables['YAD_PLAYLIST_GUARD']=ConvertTo-Json -InputObject $plan -Compress
+    }
     Assert-DownloadNotCancelled
+    $reservation=$null
     $itemClock = if ($Script:GuiDownloadWorker) { [Diagnostics.Stopwatch]::StartNew() }
     try {
         $Script:LogProgressBucket = $null
         $Script:DownloadJobHandle = [YtAudioDownloader.DownloadProcessController]::CreateKillOnCloseJob()
-        if ($resumeJob) { $loggedProcess.StartInJob($psi,$Script:DownloadJobHandle) }
+        if ($resumeJob) {
+            try {
+                Initialize-DrainReceipt
+                $reservation=[YtAudioDownloader.DrainReceipt]::Reserve()
+            } catch {
+                Write-Log '[Recovery] Pending=ReservationFailed'
+                throw '無法建立下載安全保護，未啟動媒體程序。'
+            }
+            $loggedProcess.StartInJob($psi,$Script:DownloadJobHandle)
+        }
         else {
             $loggedProcess.Start($psi)
             [YtAudioDownloader.DownloadProcessController]::AssignToJob($Script:DownloadJobHandle,$loggedProcess.Process.Handle)
         }
         $Script:ActiveProcess = $loggedProcess.Process
+        if ($resumeJob.Attempt) {
+            $resumeJob.Started=$true
+            Write-Log "[Recovery] ResumeStarted=True ResumePosition=$($resumeJob.Next)"
+        }
         Set-DownloadPhase $(if ($resumeJob.Attempt) { '繼續下載' } else { '解析影片與格式' })
         if ($VideoBatch) { [void]$VideoBatch.Statistics.Items.Add($VideoKey) }
     } catch {
+        if ($reservation) {
+            $resumeJob.RetainUse=$true
+            $reservation.Dispose()
+        }
         if ($loggedProcess.Started) { $Script:ActiveProcess = $loggedProcess.Process }
         if ($Script:ActiveProcess) { [YtAudioDownloader.DownloadProcessController]::TerminateTree($Script:ActiveProcess.Id) }
         if ($Script:DownloadJobHandle -ne [IntPtr]::Zero) {
@@ -2630,6 +2856,7 @@ function Invoke-PreparedDownload {
     }
     $Script:DownloadState = 'Running'
     $Script:DownloadContext = [pscustomobject]@{
+        DrainReservation = $reservation
         LoggedProcess = $loggedProcess
         PreserveSource = $preserveSource
         ProviderSession = $providerSession
@@ -2795,27 +3022,188 @@ function Get-ResumeMap($Job,$Authentication) {
     Write-Log "[SNAP-$($diag.Code)] 播放清單快照未通過檢查。$reason"
 }
 
-function Get-ResumePosition($Map,$Stats) {
-    if (!$Map -or !$Stats.Settled -or !$Stats.TreeExited -or !$Stats.TrustedExpiry -or
-        $Stats.JobFailureCategory -ne 'AuthenticationExpired' -or $Stats.UnsafeResume -or
-        $Stats.InconsistentTotal -or $Stats.OtherVideoError -or ($Stats.ReportedTotal -and $Stats.ReportedTotal -ne $Map.Total) -or
-        ($Stats.ExpectedTotal -and $Stats.ExpectedTotal -ne $Map.Ids.Count) -or $Stats.UnboundError -or $Stats.PostprocessError -or $Stats.ArchiveSkips -or
-        $Stats.AmbiguousIds.Count -or $Stats.Cancelled.Count -or $Stats.PlaylistFinished) { return }
+function Get-ReauthenticationDecision($Request,$Job,$Stats,$Worker) {
+    $map=$Job.Map
+    $blocks=[Collections.Generic.List[string]]::new()
+    if ($Request.WindowClosing) { $blocks.Add('WindowClosing') }
+    elseif ($Worker.Stop.IsSet) { $blocks.Add('UserCancelled') }
+    if ($Worker.Stop.IsSet -isnot [bool] -or $Request.Playlist -isnot [bool] -or !$Request.Playlist -or
+        $Request.ResumeId -isnot [string] -or !$Request.ResumeId -or $Request.ResumeId -match '^RD' -or $Request.TrackerPaths) { $blocks.Add('UnsupportedJob') }
+    if ($Request.Authentication.Mode -isnot [string] -or $Request.Authentication.Mode -ne 'CookieBridge') { $blocks.Add('UnsupportedAuthentication') }
+    if ($Job.Attempt -isnot [int] -or $Job.Attempt -ne 0 -or $Request.ReauthUsed) { $blocks.Add('RetryLimitReached') }
+    if (![object]::Equals($Stats.TrustedExpiry,$true)) { $blocks.Add('AuthenticationEvidenceInsufficient') }
+    if (![object]::Equals($Stats.TreeExited,$true)) { $blocks.Add('ProcessTreeNotExited') }
+    if (![object]::Equals($Stats.Settled,$true) -or ![object]::Equals($Stats.Drained,$true)) { $blocks.Add('OutputDrainIncomplete') }
+    if (![object]::Equals($Job.Released,$true) -or $Job.ProviderStopFailed) { $blocks.Add('ResourceCleanupFailed') }
+    if ($Stats.GuardFailure) { $blocks.Add('InitialIdentityConflict') }
+    if ($Stats.FatalConflict -or $Stats.JobFailureCategory -isnot [string] -or
+        ($Stats.JobFailureCategory -ne 'AuthenticationExpired' -and !(!$Stats.Drained -and $Stats.DrainOnly -eq $true))) { $blocks.Add('FatalCategoryConflict') }
+    # Only a complete terminal set at the original identities proves exhaustion.
+    $potential=$null
+    if (!$map) { $blocks.Add('InitialSnapshotUnavailable') }
+    elseif ($map.Id -isnot [string] -or $map.Id -cne $Request.ResumeId) { $blocks.Add('InitialIdentityConflict') }
+    elseif ($Job.First -isnot [int] -or $Job.Last -isnot [int] -or $map.First -isnot [int] -or $map.Last -isnot [int] -or
+        $map.Total -isnot [int] -or $map.First -lt 1 -or $map.Ids -isnot [string[]] -or $map.Ids.Count -gt 1500 -or
+        !$map.Ids.Count -or $map.First -ne $Job.First -or $map.Last -gt $map.Total -or
+        $map.Last -ne $(if ($Job.Last) {[Math]::Min([int]$Job.Last,[int]$map.Total)} else {$map.Total}) -or
+        $map.Ids.Count -ne ($map.Last-$map.First+1)) { $blocks.Add('InitialSnapshotIncomplete') }
+    elseif ($null -eq $Stats.VideoIds -or $null -eq $Stats.Items -or $null -eq $Stats.Success -or
+        $null -eq $Stats.Skipped -or $null -eq $Stats.Failed -or $null -eq $Stats.Unknown) { $blocks.Add('IncompleteAccounting') }
+    else {
+        $potential=$false
+        for ($i=$map.First;$i -le $map.Last;$i++) {
+            $key="playlist:$i"
+            $id=$map.Ids[$i-$map.First]
+            if ($id -cnotmatch '^[A-Za-z0-9_-]{11}$') { $blocks.Add('InitialSnapshotIncomplete');$potential=$null;break }
+            if ($Stats.VideoIds.ContainsKey($key) -and $Stats.VideoIds[$key] -cne $id) {
+                $blocks.Add('InitialIdentityConflict');$potential=$null;break
+            }
+            if (!$Stats.Items.Contains($key) -or !$Stats.VideoIds.ContainsKey($key) -or
+                !($Stats.Success.Contains($key) -or $Stats.Failed.Contains($key) -or $Stats.Skipped.Contains($key))) { $potential=$true }
+        }
+        if ($potential -eq $false) { $blocks.Add('NoRemainingItems') }
+    }
+    @{Allowed=(!$blocks.Count);PrimaryReason=$blocks[0];BlockingReasons=$blocks.ToArray();Potential=$potential}
+}
+
+function Get-DownloadResumeDecision($Map,$Stats) {
+    $blocks=[Collections.Generic.List[string]]::new()
+    if (!$Map) { $blocks.Add('InitialSnapshotUnavailable') }
+    if (!$Stats.Settled -or !$Stats.TreeExited) { $blocks.Add('UnsafeProcessState') }
+    if (!$Stats.TrustedExpiry -or $Stats.JobFailureCategory -ne 'AuthenticationExpired') { $blocks.Add('AuthenticationEvidenceInsufficient') }
+    if ($Stats.UnsafeResume) { $blocks.Add('UnsafeOutput') }
+    if ($Stats.InconsistentTotal -or ($Stats.ReportedTotal -and $Stats.ReportedTotal -ne $Map.Total) -or
+        ($Stats.ExpectedTotal -and $Stats.ExpectedTotal -ne $Map.Ids.Count)) { $blocks.Add('TotalMismatch') }
+    if ($Stats.OtherVideoError) { $blocks.Add('UnboundVideoError') }
+    if ($Stats.UnboundError) { $blocks.Add('UnboundError') }
+    if ($Stats.PostprocessError) { $blocks.Add('PostprocessError') }
+    if ($Stats.ArchiveSkips) { $blocks.Add('ArchiveSkip') }
+    if ($Stats.AmbiguousIds.Count) { $blocks.Add('AmbiguousVideoBinding') }
+    if ($Stats.Cancelled.Count) { $blocks.Add('UserCancelled') }
+    if ($Stats.PlaylistFinished) { $blocks.Add('PlaylistFinished') }
     $next=$Map.First
-    foreach($id in $Map.Ids){
+    foreach ($id in $Map.Ids) {
         $key="playlist:$next"
         if (!$Stats.Items.Contains($key)) { break }
-        if ($Stats.VideoIds[$key] -cne $id) { return }
+        if ($Stats.VideoIds[$key] -cne $id) { $blocks.Add('ResumeIdentityUnknown');break }
         if ($Stats.Unknown.Contains($key)) {
-            if ($Stats.ActiveKey -cne $key -or $Stats.Finalized.Contains($key) -or $Stats.Finished.Contains($key)) { return }
+            if ($Stats.ActiveKey -cne $key) { $blocks.Add('ActiveItemMismatch') }
+            if ($Stats.Finalized.Contains($key) -or $Stats.Finished.Contains($key)) { $blocks.Add('ConflictingCompletionEvidence') }
             break
         }
-        if (!$Stats.Success.Contains($key) -and !$Stats.Skipped.Contains($key) -and !$Stats.Failed.Contains($key)) { return }
+        if (!$Stats.Success.Contains($key) -and !$Stats.Skipped.Contains($key) -and !$Stats.Failed.Contains($key)) {
+            $blocks.Add('UnclassifiedItem');break
+        }
         $next++
     }
-    if ($next -gt $Map.Last -or $Stats.Items.Count -ne ($next-$Map.First+$Stats.Unknown.Count) -or
-        ($Stats.Unknown.Count -and (!$Stats.Unknown.Contains("playlist:$next") -or $Stats.Unknown.Count -ne 1))) { return }
-    return $next
+    if ($Map -and $next -gt $Map.Last) { $blocks.Add('NoRemainingItems') }
+    if ($Stats.Items.Count -ne ($next-$Map.First+$Stats.Unknown.Count)) { $blocks.Add('NonContiguousAccounting') }
+    if ($Stats.Unknown.Count -and (!$Stats.Unknown.Contains("playlist:$next") -or $Stats.Unknown.Count -ne 1)) {
+        $blocks.Add('AmbiguousInterruptedItem')
+    }
+    @{Allowed=(!$blocks.Count);PrimaryReason=$blocks[0];BlockingReasons=$blocks.ToArray();ResumePosition=$(if (!$blocks.Count) {$next})}
+}
+
+# Called only after revalidation and exact snapshot comparison. The original
+# full decision remains authoritative. Only a contiguous unknown suffix of
+# a completely observed prefix may be left behind.
+# The worker keeps the mapping alive through process termination. An absent
+# stdout line alone cannot rule out entry into the next pre_process hook.
+function New-PlaylistBoundary([int]$Count) {
+    $name='Local\YadBoundary-'+[guid]::NewGuid().ToString('N')
+    $memory=$view=$null
+    try {
+        $memory=[IO.MemoryMappedFiles.MemoryMappedFile]::CreateNew($name,[long]($Count+17))
+        $view=$memory.CreateViewAccessor()
+        $view.Write(0,[byte]168)
+        $stamp=([guid]$name.Substring($name.Length-32)).ToByteArray()
+        $view.WriteArray(($Count+1),$stamp,0,16)
+        return @{Memory=$memory;View=$view;Name=$name;Count=$Count}
+    } catch {
+        if ($view) { $view.Dispose() }
+        if ($memory) { $memory.Dispose() }
+        return $null
+    }
+}
+
+function Test-PlaylistBoundary($Boundary,$Stats) {
+    try {
+        if (!$Boundary -or !$Stats.Drained -or !$Stats.TreeExited -or $Boundary.View.ReadByte(0) -ne 168) { return $false }
+        if($Boundary.Name -cnotmatch '\ALocal\\YadBoundary-([a-f0-9]{32})\z' -or $Boundary.Count -notin 1..1500){return $false}
+        $stamp=[byte[]]::new(16)
+        if($Boundary.View.ReadArray(($Boundary.Count+1),$stamp,0,16) -ne 16 -or [guid]::new($stamp).ToString("N") -cne $Matches[1]){return $false}
+        $count=$Stats.BoundaryPositions.Count
+        if (!$count -or $count -gt $Boundary.Count) { return $false }
+        if ($Stats.Range.Positions) {
+            $prior=-1
+            $expected=[byte[]]::new($Boundary.Count)
+            foreach ($pos in $Stats.BoundaryPositions) {
+                $index=[array]::IndexOf($Stats.Range.Positions,[int]$pos)
+                if ($index -le $prior) { return $false }
+                $expected[$index]=1
+                $prior=$index
+            }
+            for ($i=0;$i -lt $Boundary.Count;$i++) { if ($Boundary.View.ReadByte($i+1) -ne $expected[$i]) { return $false } }
+            return $true
+        }
+        for ($i=1;$i -le $Boundary.Count;$i++) {
+            if ($Boundary.View.ReadByte($i) -ne [int]($i -le $count)) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+
+function Get-PlaylistDispatch($Map,$Stats) {
+    $full=Get-DownloadResumeDecision $Map $Stats
+    $full.Mode=if ($full.Allowed) {'FullResume'} elseif ($full.PrimaryReason -eq 'NoRemainingItems') {'NoRemainingWork'} else {'SafeStop'}
+    if ($full.Allowed -or !$Stats.Unknown.Count -or ![object]::Equals($Stats.BoundaryVerified,$true)) { return $full }
+    foreach ($reason in $full.BlockingReasons) {
+        if ($reason -cnotin 'ActiveItemMismatch','AmbiguousInterruptedItem') { return $full }
+    }
+    foreach ($field in 'TreeExited','Drained','Settled','TrustedExpiry') {
+        if (![object]::Equals($Stats.$field,$true)) { return $full }
+    }
+    foreach ($field in 'BoundaryInvalid','FatalConflict','UnsafeResume','InconsistentTotal','OtherVideoError','UnboundError','PostprocessError','PlaylistFinished') {
+        if (![object]::Equals($Stats.$field,$false)) { return $full }
+    }
+    $ledger=$Stats.BoundaryPositions
+    if ($ledger -isnot [Collections.Generic.List[int]] -or $ledger.Count -ne $Stats.Items.Count -or
+        $Stats.VideoIds.Count -ne $ledger.Count -or $Stats.ActiveKey -or
+        $Stats.ReportedTotal -ne $Map.Total -or ($Stats.Range -and $Stats.ExpectedTotal -ne $Map.Ids.Count)) { return $full }
+    $next=$Map.First+$ledger.Count
+    if ($next -gt $Map.Last -or $Stats.PositionKey -cne "playlist:$next") { return $full }
+    if ($Stats.ArchiveSkips -isnot [int] -or $Stats.ArchiveSkips -ne 0 -or
+        $Stats.Skipped.Count -or $Stats.Cancelled.Count -or $Stats.AmbiguousIds.Count -or
+        !$Stats.SelectedByItem -or $null -eq $Stats.Finished -or $null -eq $Stats.Finalized) { return $full }
+    $firstUnknown=$next-$Stats.Unknown.Count
+    for ($i=$Map.First;$i -lt $next;$i++) {
+        $k="playlist:$i"
+        $offset=$i-$Map.First
+        if ($ledger[$offset] -ne $i -or !$Stats.Items.Contains($k) -or
+            ![string]::Equals($Stats.VideoIds[$k],$Map.Ids[$offset],[StringComparison]::Ordinal) -or
+            $Stats.Unknown.Contains($k) -ne ($i -ge $firstUnknown)) { return $full }
+        if ($i -ge $firstUnknown -and (!$Stats.SelectedByItem.ContainsKey($k) -or
+            $Stats.SelectedByItem[$k] -cnotmatch '\A[A-Za-z0-9_-][A-Za-z0-9_.-]{0,31}\z' -or
+            $Stats.Finalized.Contains($k) -or $Stats.Finished.Contains($k) -or
+            $Stats.Success.Contains($k) -or $Stats.Skipped.Contains($k) -or $Stats.Failed.Contains($k))) { return $full }
+    }
+    return @{Allowed=$true;Mode='PartialResume';ResumePosition=$next;FirstIsolated=$firstUnknown
+        IsolatedCount=$Stats.Unknown.Count;BlockingReasons=@();PrimaryReason='IsolationBoundaryVerified'}
+}
+
+function Get-ResumePosition($Map,$Stats) {
+    (Get-DownloadResumeDecision $Map $Stats).ResumePosition
+}
+
+function Write-RecoveryDecision($Decision,$Stats) {
+    $active=if ($Stats.ActiveKey -cmatch '^playlist:([0-9]{1,9})$') {$Matches[1]} else {'Unknown'}
+    $progress=if ($Stats.PositionKey -cmatch '^playlist:([0-9]{1,9})$') {$Matches[1]} else {'Unknown'}
+    $possible=if ($null -eq $Decision.Potential) {'Unknown'} else {$Decision.Potential}
+    $trusted=[object]::Equals($Stats.TrustedExpiry,$true)
+    $other=[object]::Equals($Stats.OtherVideoError,$true)
+    Write-Log "[Recovery] TrustedExpiry=$trusted Recognized=$($Stats.Items.Count) Success=$($Stats.Success.Count) Failed=$($Stats.Failed.Count) Unknown=$($Stats.Unknown.Count) ActivePosition=$active ProgressPosition=$progress OtherVideoError=$other"
+    $count=if ($resumeJob.Map) {$resumeJob.Map.Ids.Count} else {'Unknown'}
+    Write-Log "[Recovery] InitialSnapshot=$([bool]$resumeJob.Map) OriginalSelectedCount=$count PotentialRemainingWork=$possible ReauthenticationAllowed=$($Decision.Allowed) BlockingReasons=$($Decision.BlockingReasons -join ',')"
 }
 
 function Merge-ResumeResults($Map,$Previous,$Current,$From) {
@@ -2832,11 +3220,15 @@ function Merge-ResumeResults($Map,$Previous,$Current,$From) {
     }
     foreach($key in $Previous.Items){
         if ($key -ceq "playlist:$From" -and $Current.Items.Contains($key) -and $Previous.Unknown.Contains($key) -and
-            $Current.VideoIds[$key] -ceq $Previous.VideoIds[$key]) { continue }
+            $Current.VideoIds[$key] -ceq $Previous.VideoIds[$key]) {
+            # A skip proves neither completion nor a fresh failure of the interrupted item.
+            if (!$Current.Skipped.Remove($key)) { continue }
+        }
         [void]$Current.Items.Add($key)
         foreach($kind in 'Success','Skipped','Failed','Unknown'){
             if ($Previous.$kind.Contains($key)) { [void]$Current.$kind.Add($key) }
         }
+        if ($Previous.ItemTitles -and $Current.ItemTitles) { $Current.ItemTitles[$key]=$Previous.ItemTitles[$key] }
         $Current.VideoIds[$key]=$Previous.VideoIds[$key]
         if ($Previous.SelectedByItem.ContainsKey($key)) { $Current.SelectedByItem[$key]=$Previous.SelectedByItem[$key] }
     }
@@ -2855,65 +3247,190 @@ function Merge-ResumeResults($Map,$Previous,$Current,$From) {
     $Current.RangeCount=if (!$Current.InconsistentTotal) { $Map.Ids.Count }
 }
 
+
+function New-ManualPlaylistPlan($Snapshot,$Selection) {
+    if (!$Snapshot -or !$Selection.Count) { throw '無法完整核對補下載清單，已停止。' }
+    $ids=[Collections.Generic.List[string]]::new()
+    $positions=[Collections.Generic.List[int]]::new()
+    $last=0
+    foreach($entry in $Selection) {
+        $pos=[int]$entry.Position
+        if (!$entry.Eligible -or $pos -le $last -or $pos -lt $Snapshot.First -or $pos -gt $Snapshot.Last -or
+            $entry.Id -cne $Snapshot.Ids[($pos-$Snapshot.First)] -or !$entry.Id) {
+            throw '選取位置或影片身分已變動，未補下載。'
+        }
+        $positions.Add($pos)
+        $ids.Add($entry.Id)
+        $last=$pos
+    }
+    # A legacy contiguous guard must reject every manual position.
+    @{Id=$Snapshot.Id;Total=$Snapshot.Total;First=($Snapshot.Total+1);From=$positions[0];Last=$last
+      Positions=$positions.ToArray();Ids=$ids.ToArray()}
+}
+
+function Publish-PlaylistReview($Request,$Stats,$Map) {
+    if (!$Stats.Settled -or !$Request.Playlist) { return }
+    if ($Request.ManualSelection) {
+        if (!$Map.Positions -or !$Stats.BoundaryVerified -or $Stats.BoundaryInvalid -or
+            !$Stats.TreeExited -or !$Stats.Drained -or $Stats.InconsistentTotal -or $Stats.UnboundError) { return }
+        $resolved=foreach($pos in $Stats.BoundaryPositions) {
+            $key="playlist:$pos"
+            $index=[array]::IndexOf($Map.Positions,[int]$pos)
+            if ($index -ge 0 -and $Stats.Success.Contains($key) -and $Stats.Finalized.Contains($key) -and
+                $Stats.Finished.Contains($key) -and $Stats.VideoIds[$key] -ceq $Map.Ids[$index]) { $pos }
+        }
+        $Request.Resolved=@($resolved)
+        return
+    }
+    $rows=foreach($key in $Stats.Items) {
+        if ($Stats.Success.Contains($key) -or $Stats.Skipped.Contains($key)) { continue }
+        $pos=if ($key -cmatch '^playlist:([1-9][0-9]{0,8})$') { [int]$Matches[1] } else { 0 }
+        $id=$Stats.VideoIds[$key]
+        $valid=$Map -and $pos -ge $Map.First -and $pos -le $Map.Last -and $id -ceq $Map.Ids[($pos-$Map.First)]
+        if (!$Map -and $Request.ResumeId -and $pos -and $Stats.SourceLists[$key] -ceq $Request.ResumeId -and
+            $id -cmatch '^[a-zA-Z0-9_-]{11}$' -and !$Stats.InconsistentTotal) { $valid=$true }
+        if ($Stats.Cancelled.Contains($key) -and !$valid) { continue }
+        $state=if ($Stats.Failed.Contains($key)) {'失敗'} elseif ($Stats.Cancelled.Contains($key)) {'已取消'} else {'無法確認'}
+        $why=if (!$valid) {'無法核對原始身分，不能補下載'} elseif ($state -eq '失敗') {'下載或輸出處理失敗'}
+            elseif ($state -eq '已取消') {'工作已取消'} else {'缺少可靠完成證據，請先核對檔案'}
+        @{Position=$pos;Id=$id;Title=$Stats.ItemTitles[$key];State=$state;Reason=$why;Eligible=[bool]$valid}
+    }
+    $pending=[Collections.Generic.List[object]]::new()
+    foreach($row in $rows){$pending.Add($row)}
+    if ($Map) {
+        for($i=$Map.First;$i -le $Map.Last;$i++){
+            if ($Stats.Items.Contains("playlist:$i")) { continue }
+            $uncertain=$Stats.BoundaryPositions.Contains($i) -or !$Stats.Drained -or $Stats.OtherVideoError
+            $pending.Add(@{Position=$i;Id=$Map.Ids[($i-$Map.First)];Eligible=$true
+                State=$(if($uncertain){'無法確認'}else{'未執行'})
+                Reason=$(if($uncertain){'沒有完整項目紀錄'}else{'工作結束前未取得項目紀錄'})})
+        }
+    }
+    $Request.PendingRows=$pending
+    $Request.OriginalMap=$Map
+}
+
 function Invoke-RecoverablePlaylist($Request) {
+    if ($Request.RecoveryJobStarted -or $Request.ReauthUsed) {
+        Write-Log '[Recovery] StopReason=JobAlreadyStarted'
+        return
+    }
+    $Request.RecoveryJobStarted=$true
     # Both synchronous attempts share this worker-local scope. Never recurse on expiry.
     $resumeJob=@{Id=$Request.ResumeId;Url=$Request.Url;Range=$Request.Range;First=1;Last=0;Attempt=0}
+    $decision=$null
     if ($Request.Range) { $resumeJob.First=$Request.Range.Start;$resumeJob.Last=$Request.Range.End }
     $clock=[Diagnostics.Stopwatch]::StartNew()
-    Start-Download -Request $Request
+    try { Start-Download -Request $Request }
+    finally {
+        if ($resumeJob.Boundary) {
+            $resumeJob.Boundary.View.Dispose()
+            $resumeJob.Boundary.Memory.Dispose()
+            $resumeJob.Boundary=$null
+        }
+    }
     $previous=$resumeJob.Result
     if (!$previous) {
         Write-DownloadTiming 'JobTotal' $clock
         Publish-DownloadWorkerStatus 'Idle' $null $(if($Script:GuiDownloadWorker.Stop.IsSet){'cancelled'}else{'failed'})
         return
     }
-    $next=Get-ResumePosition $resumeJob.Map $previous
-    if ($next) { $previous.VerifiedRemaining=$resumeJob.Map.Ids.Count-$previous.Items.Count }
     $final=$previous
     $recovered=0
-    if ($next -and !$Script:GuiDownloadWorker.Stop.IsSet) {
-        $resumeJob.Prefix=$previous
-        $resumeJob.Attempt=1
-        $resumeJob.Result=$null
-        $resumeJob.Next=$next
-        $resumeJob.Prepare=[Diagnostics.Stopwatch]::new()
-        $retry=$Request.Clone()
-        $retry.Range=@{Start=$next;End=$resumeJob.Map.Last;Spec=("$next"+':'+$resumeJob.Map.Last);Hint="正在接續第 $next 項。"}
-        Write-Log "已保留 $($previous.Success.Count) 項成功結果，正在重新認證。"
-        $Script:DownloadFatalStop=$false
-        Start-Download -Request $retry
-        if ($resumeJob.Result) {
-            $final=$resumeJob.Result
-            $tail=[hashtable]@{First=$next;Last=$resumeJob.Map.Last;Total=$resumeJob.Map.Total;Ids=@($resumeJob.Map.Ids|Select-Object -Skip ($next-$resumeJob.Map.First))}
-            $knownTail=Get-ResumePosition $tail $final
-            Merge-ResumeResults $resumeJob.Map $previous $final $next
-            $recovered=$final.Success.Count-$previous.Success.Count
-            if ($knownTail) { $final.VerifiedRemaining=$resumeJob.Map.Ids.Count-$final.Items.Count }
-        } else {
-            $resumeJob.Failed=$true
-            if ($Script:GuiDownloadWorker.Stop.IsSet) { $previous.JobFailureCategory=$null;$previous.JobFailureReason='';$resumeJob.Failed=$false }
-            else {
+    if (!$Request.ManualSelection -and ($previous.TrustedExpiry -or $previous.JobFailureCategory -eq 'AuthenticationExpired')) {
+        $decision=Get-ReauthenticationDecision $Request $resumeJob $previous $Script:GuiDownloadWorker
+        Write-RecoveryDecision $decision $previous
+        if ($decision.Allowed) {
+            # The request belongs to the GUI job, not to a lease or child process.
+            $Request.ReauthUsed=$true
+            $resumeJob.Attempt=1
+            $resumeJob.Prefix=$previous
+            $resumeJob.Result=$null
+            $resumeJob.Reason='ResourcePreparationFailed'
+            $resumeJob.Prepare=[Diagnostics.Stopwatch]::new()
+            Write-Log "已保留 $($previous.Success.Count) 項成功結果，正在重新取得 Chrome 認證資料（1／1）。"
+            $Script:DownloadFatalStop=$false
+            Start-Download -Request ($Request.Clone())
+            if ($resumeJob.Result) {
+                $final=$resumeJob.Result
+                $next=$resumeJob.Next
+                $tail=@{First=$next;Last=$resumeJob.Map.Last;Total=$resumeJob.Map.Total;Ids=@($resumeJob.Map.Ids|Select-Object -Skip ($next-$resumeJob.Map.First))}
+                $knownTail=Get-ResumePosition $tail $final
+                $tailComplete=$resumeJob.Isolated -and !$resumeJob.Failed -and $final.PlaylistFinished -and
+                    !$final.JobFailureCategory -and !$final.InconsistentTotal -and !$final.OtherVideoError -and
+                    $final.Success.Count -eq $tail.Ids.Count -and $final.Items.Count -eq $tail.Ids.Count
+                Merge-ResumeResults $resumeJob.Map $previous $final $next
+                $recovered=$final.Success.Count-$previous.Success.Count
+                if ($tailComplete -and !$final.JobFailureCategory -and !$final.InconsistentTotal -and
+                    !$Script:GuiDownloadWorker.Stop.IsSet -and $recovered -eq $tail.Ids.Count) {
+                    $resumeJob.PartialCompleted=$true
+                    $final.VerifiedRemaining=0
+                }
+                if ($knownTail) { $final.VerifiedRemaining=$resumeJob.Map.Ids.Count-$final.Items.Count }
+            } else {
+                $resumeJob.Failed=$true
                 $previous.JobFailureCategory='UnsafeResume'
-                $previous.JobFailureReason=if ($resumeJob.Checked) { '重新認證及清單核對已通過，但無法啟動接續下載。' }
-                    elseif ($resumeJob.Validated) { '重新認證已通過，但無法確認播放清單與原順序一致。' }
-                    elseif ($resumeJob.Exported) { '已重新取得 Cookie，但未能通過登入與 Premium 驗證。' }
-                    else { '重新認證準備或 Cookie 匯出失敗，請檢查 Chrome 與 Bridge。' }
+                $previous.JobFailureReason=switch ($resumeJob.Reason) {
+                    'CookieExportFailed' {'無法重新取得 Chrome 認證資料，請檢查 Chrome 與 Bridge。'}
+                    'ReauthenticationTimeout' {'重新取得或驗證認證資料逾時，請檢查連線。'}
+                    'LoginValidationFailed' {'無法重新確認 YouTube 登入及 Premium 資格。'}
+                    'PremiumValidationFailed' {'無法重新確認 Premium 資格。'}
+                    'ResumeSnapshotFailed' {'重新驗證成功，但無法重新核對播放清單。'}
+                    'PlaylistChanged' {'播放清單內容或順序已變更，已停止接續。'}
+                    'ResumeAttemptFailed' {'清單核對通過，但無法啟動接續下載。'}
+                    'ResourcePreparationFailed' {'無法安全準備重新認證，請檢查下載服務及使用鎖。'}
+                    default {'已重新確認登入及 Premium 資格，但無法安全確認中斷項目的下載狀態。請檢查輸出資料夾。'}
+                }
             }
+        } else {
+            $reason=switch ($decision.PrimaryReason) {
+                'NoRemainingItems' {'已無剩餘項目'}
+                'InitialSnapshotUnavailable' {'初始播放清單快照不完整'}
+                'InitialSnapshotIncomplete' {'初始播放清單快照不完整'}
+                'InitialIdentityConflict' {'播放清單身分不一致'}
+                'AuthenticationEvidenceInsufficient' {'無法確認認證失效訊號'}
+                'RetryLimitReached' {'本次重新認證額度已用完'}
+                'WindowClosing' {'視窗正在關閉'}
+                'UserCancelled' {'使用者已取消'}
+                default {'無法確認下載程序及資源已安全收尾，請檢查工作紀錄'}
+            }
+            Write-Log "因$reason，未執行自動重新認證。已保留先前完成的下載結果。"
         }
     }
     $cancel=$Script:GuiDownloadWorker.Stop.IsSet -and !$final.JobFailureCategory
+    if ($decision -and $Script:GuiDownloadWorker.Stop.IsSet -and !$resumeJob.Started) {
+        $cancel=$true
+        $final.JobFailureCategory=$null
+        $final.JobFailureReason=''
+        $resumeJob.Failed=$false
+    }
     $projection=Get-DownloadJobProjection $final $cancel $resumeJob.Failed
     if ($resumeJob.Attempt) {
-        $outcome=if ($final.JobFailureCategory -eq 'AuthenticationExpired') { 'Cookie 再次失效，已用完本次自動接續機會。' }
-            elseif ($cancel) { '使用者已取消接續。' }
-            elseif ($projection.status -eq 'completed') { '已成功接續。' }
-            elseif ($recovered) { '已接續，但工作仍有未完成或失敗項目。' }
-            else { '未能確認接續成功，請查看停止原因。' }
-        Write-Log "重新認證嘗試次數：1。$outcome 接續後成功：$recovered 項。"
-    } elseif ($final.JobFailureCategory -eq 'AuthenticationExpired') {
-        $reason=if (!$resumeJob.Map) { '初始播放清單快照不完整' } else { '未符合安全接續條件或已無剩餘項目' }
-        Write-Log "本次 Cookie 已失效。因$reason，未執行自動重新認證。已保留先前完成的下載結果。"
+        $auth=if ($resumeJob.Validated) {'成功'} elseif ($cancel) {'已取消'} else {'失敗'}
+        $reason=if ($cancel -and $Request.WindowClosing) {'WindowClosing'}
+            elseif ($cancel) {'UserCancelled'}
+            elseif (!$resumeJob.Started) {$resumeJob.Reason}
+            elseif ($final.JobFailureCategory -eq 'AuthenticationExpired') {'RetryLimitReached'}
+            elseif ($final.GuardFailure) {$final.GuardFailure}
+            elseif ($resumeJob.PartialCompleted) {'PartialResumeCompleted'}
+            elseif ($projection.status -eq 'completed') {'ResumeCompleted'}
+            else {'ResumeAttemptFailed'}
+        $outcome=if (!$resumeJob.Started) {'未執行'}
+            elseif ($cancel) {'已取消'}
+            elseif ($reason -eq 'RetryLimitReached') {'再次發生認證失效，已用完本次自動接續機會'}
+            elseif ($reason -eq 'PartialResumeCompleted') {'部分恢復完成'}
+            elseif ($reason -eq 'ResumeCompleted') {'成功完成'}
+            else {'未完成，請查看停止原因'}
+        if ($resumeJob.Isolated) {
+            Write-Log "需要人工確認：$($resumeJob.IsolatedRange)中斷，原有資料已保留。"
+            if ($resumeJob.Started) { Write-Log "接續起始位置：第 $($resumeJob.Next) 項。" }
+            Write-Log "[Recovery] PartialResumeCompleted=$([bool]$resumeJob.PartialCompleted) RetainedUnknownCount=$($final.Unknown.Count)"
+        }
+        $verified=if ($reason -eq 'ResumeCompleted') {0} elseif ($null -eq $final.VerifiedRemaining) {'Unknown'} else {$final.VerifiedRemaining}
+        Write-Log "[Recovery] ReauthenticationAttempted=True ReauthenticationSucceeded=$([bool]$resumeJob.Validated) ResumeStarted=$([bool]$resumeJob.Started) ResumeSucceeded=$($reason -eq 'ResumeCompleted') StopReason=$reason VerifiedRemaining=$verified"
+        Write-Log "重新認證嘗試次數：1。重新認證結果：$auth。自動接續結果：$outcome。接續後成功：$recovered 項。"
     }
+    if (!$Request.ManualSelection -or $resumeJob.Released) { Publish-PlaylistReview $Request $final $resumeJob.Map }
     Write-DownloadSummary $final $cancel $resumeJob.Failed $true
     Publish-DownloadWorkerStatus 'Idle' $final $projection.status
     Write-DownloadTiming 'JobTotal' $clock
@@ -2996,27 +3513,73 @@ function Start-Download {
         Set-DownloadPhase '準備登入方式'
         Publish-DownloadWorkerStatus 'Authenticating' $downloadStatistics
         $selectedAuthentication = if ($TrackerConfiguration) { Get-TrackedPlaylistAuthenticationContext $TrackerConfiguration } elseif ($Request) { $Request.Authentication } else { Get-SelectedAuthenticationContext }
-        if ($selectedAuthentication.Mode -eq 'CookieBridge') { $bridgeLease = Enter-CookieBridgeDownloadLease }
+        if ($Request.ManualSelection -or $selectedAuthentication.Mode -eq 'CookieBridge') { $bridgeLease = Enter-CookieBridgeDownloadLease }
         # Use the same account probe as a playlist so an unavailable first item
         # is handled by its own download instead of rejecting batch admission.
         $validationUrl = if ($videoBatch) { $CookieBridgeValidationUrl } else { $url }
         # Each attempt owns its own leases, validated credentials and process tree.
+        Assert-DownloadNotCancelled
         $authClock=[Diagnostics.Stopwatch]::StartNew()
         try { $authentication = Resolve-AuthenticationContextValue $selectedAuthentication $validationUrl $preserveSource $true }
         finally { if ($resumeJob.Attempt) { Write-DownloadTiming 'Reauthentication' $authClock } }
         if ($resumeJob) {
-            if ($resumeJob.Attempt) { $resumeJob.Validated=$true }
-            Set-DownloadPhase $(if ($resumeJob.Attempt) {'確認播放清單是否變動'} else {'核對播放清單'})
-            $snapshot=Get-ResumeMap $resumeJob $authentication
+            Assert-DownloadNotCancelled
             if ($resumeJob.Attempt) {
-                if (!$snapshot -or ($snapshot|ConvertTo-Json -Compress) -cne ($resumeJob.Map|ConvertTo-Json -Compress)) {
+                $resumeJob.Validated=$true
+                $resumeJob.Reason='ResumeSnapshotFailed'
+                Write-Log '已重新確認登入及 Premium 資格，正在核對播放清單及下載進度。'
+            }
+            Set-DownloadPhase $(if ($resumeJob.Attempt) {'確認播放清單是否變動'} else {'核對播放清單'})
+            try { $snapshot=Get-ResumeMap $resumeJob $authentication }
+            catch {
+                if ($_.Exception.Message -cmatch '^\[SNAP-(ID|ORDER|TOTAL|RANGE)\]') {
+                    if ($resumeJob.Attempt) { $resumeJob.Reason='PlaylistChanged' }
+                    else { Write-Log '[Recovery] StopReason=InitialIdentityConflict' }
+                }
+                throw
+            }
+            if ($resumeJob.Attempt) {
+                Assert-DownloadNotCancelled
+                if (!$snapshot) { throw '無法重新核對播放清單。' }
+                if (($snapshot|ConvertTo-Json -Compress) -cne ($resumeJob.Map|ConvertTo-Json -Compress)) {
+                    $resumeJob.Reason='PlaylistChanged'
                     throw '播放清單已變動或無法核對，已停止接續。'
                 }
-                $resumeJob.Checked=$true
+                $dispatch=Get-PlaylistDispatch $snapshot $resumeJob.Prefix
+                Assert-DownloadNotCancelled
+                Write-Log "[Recovery] RecoveryMode=$($dispatch.Mode)"
+                if ($dispatch.Mode -eq 'PartialResume') {
+                    $resumeJob.Isolated=$dispatch.IsolatedCount
+                    $first=$dispatch.FirstIsolated
+                    $end=$dispatch.ResumePosition-1
+                    $resumeJob.IsolatedRange=if ($first -eq $end) {"第 $first 項"} else {"第 $first 至 $end 項"}
+                    Write-Log "[Recovery] IsolationBoundaryVerified IsolatedCount=$($dispatch.IsolatedCount) IsolatedPositions=$first-$end ResumeStart=$($dispatch.ResumePosition) ResumeEnd=$($snapshot.Last)"
+                    Write-Log "$($resumeJob.IsolatedRange)的結果無法確認，已保留原有資料。"
+                }
+                Write-Log "[Recovery] ResumeAllowed=$($dispatch.Allowed) BlockingReasons=$($dispatch.BlockingReasons -join ',')"
+                if (!$dispatch.Allowed) {
+                    $resumeJob.Reason=$dispatch.PrimaryReason
+                    throw '無法安全接續。'
+                }
+                $next=$dispatch.ResumePosition
+                $resumeJob.Next=$next
+                $resumeJob.Reason='ResumeAttemptFailed'
+                $resumeJob.Prefix.VerifiedRemaining=$snapshot.Ids.Count-$resumeJob.Prefix.Items.Count
+                $Request.Range=@{Start=$next;End=$snapshot.Last;Spec=("$next"+':'+$snapshot.Last);Hint="正在接續第 $next 項。"}
+                Assert-DownloadNotCancelled
                 $resumeJob.Map=$snapshot
                 $resumeJob.Map.From=$resumeJob.Next
                 $resumeJob.Prepare.Restart()
                 Set-DownloadPhase '準備繼續下載'
+            } elseif ($Request.ManualSelection) {
+                $original=$Request.OriginalMap
+                if ($original -and (!$snapshot -or $snapshot.Total -ne $original.Total -or $snapshot.First -ne $original.First -or
+                    $snapshot.Last -ne $original.Last -or ($snapshot.Ids -join ',') -cne ($original.Ids -join ','))) {
+                    throw '原播放清單範圍已變動，未補下載。'
+                }
+                $resumeJob.Map=New-ManualPlaylistPlan $snapshot $Request.ManualSelection
+                $positions=$resumeJob.Map.Positions
+                $Request.Range=@{Start=$positions[0];End=$positions[-1];Positions=$positions;Spec=($positions -join ',');Hint="人工補下載 $($positions.Count) 項"}
             } else { $resumeJob.Map=$snapshot }
             if ($snapshot) { Write-Log '已確認本次下載範圍。' }
             else { Write-Log '無法完整核對播放清單順序。本次下載將正常進行，但無法使用自動接續功能。' }
@@ -3135,6 +3698,12 @@ function Start-Download {
             if ($playlistRequested) {
                 $args.Add('--yes-playlist')
                 if (!$TrackerConfiguration -and $Request -and $Script:GuiDownloadWorker -and !$HeadlessTrackedConfig) {
+                    # The title is for this session only. Keep tracker and headless event schemas unchanged.
+                    for ($i=0;$i -lt $args.Count;$i++) {
+                        if ($args[$i] -cmatch '^before_dl:__YAD_(PREFERRED_FORMAT|ITEM_START)__') {
+                            $args[$i]=$args[$i].Replace('{id,playlist_index','{id,title,playlist_id,playlist_index')
+                        }
+                    }
                     # Keep both GUI scopes independent of external selection and ordering options.
                     $args.Add('--ignore-config')
                     if ($Request.Range) {
@@ -3155,7 +3724,8 @@ function Start-Download {
             if ($resumeJob.Map) {
                 $filter=$args.FindIndex([Predicate[string]]{ param($s) $s.StartsWith('SourceAudioFilter:') })
                 if ($filter -lt 0) { throw '無法啟用播放清單身分核對。' }
-                $args[$filter]+=if ($resumeJob.Attempt) {';guard=resume'} else {';guard=initial'}
+                if ($Request.ManualSelection) { $args.Insert(0,'--no-continue');$filter++ }
+                $args[$filter]+=if ($Request.ManualSelection) {';guard=manual'} elseif ($resumeJob.Attempt) {';guard=resume'} else {';guard=initial'}
                 if ($resumeJob.Attempt) {
                     $args.Insert(0,'--no-continue')
                     Write-DownloadTiming 'ResumePreparation' $resumeJob.Prepare
@@ -3170,6 +3740,8 @@ function Start-Download {
     } catch {
         $cancelled = $Script:GuiDownloadWorker -and $Script:GuiDownloadWorker.Stop.IsSet
         if ($cancelled) { Write-Log '[Download] 準備已取消。' }
+        elseif ($resumeJob -and $downloadStatistics.Settled) { Write-Log '[Recovery] StopReason=SettlementInterrupted' }
+        elseif ($resumeJob.Attempt) { Write-Log "[Recovery] PreparationStopped=$($resumeJob.Reason)" }
         else { Write-Log "錯誤：$($_.Exception.Message)" }
         if ($videoBatch) {
             Write-VideoBatchResult $videoBatch $(if ($cancelled) {'cancelled'} else {'failed'})
@@ -3184,9 +3756,24 @@ function Start-Download {
         }
         Close-DownloadJob
         if (($TrackerLease -or $ytDlpLease) -and $Script:ActiveProcess) { $Script:ActiveProcess.WaitForExit() }
-        if ($ytDlpLease) { Exit-YtDlpUse $ytDlpLease; $ytDlpLease = $null }
-        if ($providerSession) { Stop-PoTokenProvider }
-        if ($bridgeLease) { $bridgeLease.Dispose(); $bridgeLease = $null }
+        if ($resumeJob) {
+            # An exception after settlement must not discard the completed prefix or authorize another attempt.
+            if ($downloadStatistics.Settled) {
+                $downloadStatistics.FatalConflict=$true
+                $downloadStatistics.JobFailureCategory='UnsafeResume'
+                $downloadStatistics.JobFailureReason='下載結算中斷，已保留可確認的項目。'
+                $resumeJob.Result=$downloadStatistics
+                $resumeJob.Failed=$true
+            }
+            if (!$downloadStatistics.Settled -or !$resumeJob.ContainsKey('Released')) {
+                Close-RecoveryResources $resumeJob $ytDlpLease $providerSession $bridgeLease
+            }
+            $ytDlpLease=$bridgeLease=$null
+        } else {
+            if ($ytDlpLease) { Exit-YtDlpUse $ytDlpLease; $ytDlpLease = $null }
+            if ($providerSession) { Stop-PoTokenProvider }
+            if ($bridgeLease) { $bridgeLease.Dispose(); $bridgeLease = $null }
+        }
         $Script:ActiveProcess = $null
         $Script:SuspendedDownloadPids = @()
         $Script:DownloadContext = $null
@@ -3256,12 +3843,15 @@ if ($Script:HeadlessMode) {
     $downloadTimer | Add-Member -MemberType ScriptMethod -Name Stop -Value { }
 
     if ($Script:GuiDownloadWorker) {
+        $incoming=$Script:GuiDownloadWorker.Request
+        if ($incoming.ContainsKey('ManualSelection') -and (!$incoming.ManualSelection.Count -or !$incoming.Playlist -or
+            !$incoming.ResumeId -or $incoming.TrackerPaths)) { throw '補下載範圍無效，未開始下載。' }
         if ($Script:GuiDownloadWorker.Request.TrackerPaths) {
             foreach ($path in $Script:GuiDownloadWorker.Request.TrackerPaths) {
                 if ($Script:GuiDownloadWorker.Stop.IsSet -or $Script:DownloadFatalStop) { break }
                 Invoke-TrackedPlaylistCheck $path
             }
-        } elseif ($Script:GuiDownloadWorker.Request.Playlist -and $Script:GuiDownloadWorker.Request.ResumeId -and $Script:GuiDownloadWorker.Request.Authentication.Mode -eq 'CookieBridge') {
+        } elseif ($Script:GuiDownloadWorker.Request.Playlist -and $Script:GuiDownloadWorker.Request.ResumeId -and ($Script:GuiDownloadWorker.Request.ManualSelection -or $Script:GuiDownloadWorker.Request.Authentication.Mode -eq 'CookieBridge')) {
             Invoke-RecoverablePlaylist $Script:GuiDownloadWorker.Request
         } else { Start-Download -Request $Script:GuiDownloadWorker.Request }
         return
@@ -3642,6 +4232,7 @@ $form.Add_FormClosing({
     if ($Script:GuiDownloadCoordinator.Work) {
         $event.Cancel = $true
         $Script:GuiDownloadCoordinator.Closing = $true
+        if ($Script:GuiDownloadCoordinator.Work) { $Script:GuiDownloadCoordinator.Work.Request.WindowClosing=$true }
         Request-GuiDownloadStop
     }
 })

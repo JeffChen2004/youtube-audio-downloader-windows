@@ -55,7 +55,7 @@ class SourceAudioFilterPP(PostProcessor):
     def __init__(self, downloader=None, preserve='true', guard='off'):
         super().__init__(downloader)
         self.guard = guard
-        if guard == 'resume':
+        if guard in ('resume', 'manual'):
             self._downloader.params['yad_resume'] = True
         self.next_index = None
         self._preserve = preserve == 'true'
@@ -70,6 +70,13 @@ class SourceAudioFilterPP(PostProcessor):
             # An unavailable entry may be skipped before pre_process runs.
             position = info.get('playlist_index')
             offset = position - plan['First'] if type(position) is int else -1
+            if self.guard == 'manual':
+                # Use the original playlist index, never the ordinal in this run.
+                positions = plan.get('Positions', [])
+                if position not in positions or not plan.get('BoundaryV3'):
+                    self._downloader.to_stdout('__YAD_UNSAFE_PLAYLIST__')
+                    raise DownloadCancelled()
+                offset = positions.index(position)
             if (info.get('playlist_id') != plan['Id']
                     or info.get('playlist_count') != plan['Total']
                     or type(position) is not int or position < self.next_index
@@ -77,8 +84,27 @@ class SourceAudioFilterPP(PostProcessor):
                     or info.get('id') != plan['Ids'][offset]):
                 self._downloader.to_stdout('__YAD_UNSAFE_PLAYLIST__')
                 raise DownloadCancelled()
-            if self.guard == 'resume' and position == plan['From']:
+            if self.guard == 'manual' or (self.guard == 'resume' and position == plan['From']):
                 self._downloader.params['yad_resume_position'] = position
+            # Initial and manual jobs report entry into pre_process.
+            # Publish before any media/artwork work. This is never a success marker.
+            if self.guard in ('initial', 'manual') and plan.get('BoundaryV3'):
+                try:
+                    import mmap
+                    import sys
+                    # Shared pages survive a killed writer while the worker owns
+                    # the mapping. No paths, identities or credentials are stored.
+                    import uuid
+                    name = plan['BoundaryV3']
+                    stamp = uuid.UUID(hex=name[-32:]).bytes_le
+                    with mmap.mmap(-1, len(plan['Ids']) + 17, tagname=name) as marks:
+                        if marks[0] != 168 or marks[-16:] != stamp or marks[offset + 1]:
+                            raise DownloadCancelled()
+                        marks[offset + 1] = 1
+                    self._downloader.to_stdout(f'__YAD_BOUNDARY__{position}')
+                    sys.stdout.flush()
+                except Exception:
+                    raise DownloadCancelled() from None
             self.next_index = position + 1
         formats = info.get('formats')
         # yt-dlp may synthesize indexes or replace selector punctuation later.

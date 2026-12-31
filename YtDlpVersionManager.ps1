@@ -436,3 +436,196 @@ function Restore-YtDlpPreviousVersion([string]$Path, $ExpectedInstallation) {
         finally { $gate.Dispose() }
     }
 }
+
+# Only sealed, paired download receipts are eligible. Never interpret a path
+# from a marker. All names come from the fixed local resource roots.
+function Initialize-DrainReceipt {
+    if ('YtAudioDownloader.DrainReceipt' -as [type]) { return }
+    Add-Type -ReferencedAssemblies System.Security.dll -TypeDefinition @'
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
+namespace YtAudioDownloader {
+ public sealed class DrainReceipt : IDisposable {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Info {
+        public uint attributes, createdLow, createdHigh, accessLow, accessHigh,
+          writtenLow, writtenHigh, serial, sizeHigh, sizeLow, links, high, low;
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern SafeFileHandle CreateFileW(string name,uint access,uint share,IntPtr sec,uint mode,uint flags,IntPtr template);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle handle,out Info info);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool SetFileInformationByHandle(SafeFileHandle handle,int kind,ref int flag,int size);
+    readonly List<IDisposable> owned=new List<IDisposable>();
+    FileStream bridge, tool;
+    string key;
+    static string Identity(SafeFileHandle h,bool directory) {
+        Info i;
+        if(!GetFileInformationByHandle(h,out i) || (i.attributes&1024)!=0 ||
+           ((i.attributes&16)!=0)!=directory || (!directory && i.links!=1) ||
+           (i.low==0 && i.high==0)) throw new InvalidDataException();
+        return String.Join(".",i.serial,i.high,i.low,i.createdHigh,i.createdLow);
+    }
+    SafeFileHandle Pin(string name,uint access,uint sharing,uint mode,bool directory) {
+        var h=CreateFileW(name,access,sharing,IntPtr.Zero,mode,0x02200000,IntPtr.Zero);
+        if(h.IsInvalid) {
+            int error=Marshal.GetLastWin32Error();
+            h.Dispose();
+            if(directory && (error==2 || error==3)) throw new DirectoryNotFoundException();
+            if(error==32 || error==33) throw new IOException();
+            throw new InvalidDataException();
+        }
+        owned.Add(h);
+        Identity(h,directory);
+        return h;
+    }
+    void PinDirectory(string path) {
+        var dir=new DirectoryInfo(path);
+        if(dir.Parent==null) {
+            if(new DriveInfo(dir.FullName).DriveType!=DriveType.Fixed) throw new InvalidDataException();
+            return;
+        }
+        PinDirectory(dir.Parent.FullName);
+        Pin(dir.FullName,128,3,3,true);
+    }
+    FileStream Marker(string path,bool create) {
+        var h=Pin(path,create?0xc0010000u:0x80010000u,0,create?1u:3u,false);
+        var f=new FileStream(h,create?FileAccess.ReadWrite:FileAccess.Read);
+        owned.Add(f);
+        return f;
+    }
+    static string BridgeFolder() {
+        string local=Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        if(String.IsNullOrEmpty(local) || local.Length<3 || local[1]!=':' || local[2]!='\\')
+            throw new InvalidDataException();
+        return Path.Combine(local,"YouTube Audio Downloader");
+    }
+    const string Lock="cookie-bridge-download.lock";
+    void Pair(string folder,string root,string exe,string marker,bool create) {
+        if(!create) bridge=Marker(Path.Combine(folder,Lock+".pending"),false);
+        tool=Marker(marker,create);
+        var binary=Pin(exe,128,1,3,false);
+        key="YAD.Exit.1|"+Identity(binary,false)+"|"+Identity(bridge.SafeFileHandle,false)
+            +"|"+Identity(tool.SafeFileHandle,false)+"|"+Path.GetFileName(marker);
+    }
+    public static DrainReceipt Reserve() {
+        var r=new DrainReceipt();
+        try {
+            string folder=BridgeFolder();
+            r.PinDirectory(folder);
+            r.bridge=r.Marker(Path.Combine(folder,Lock+".pending"),true);
+            r.bridge.WriteByte(0);
+            r.bridge.Flush(true);
+            r.bridge.Position=0;
+            return r;
+        } catch { r.Dispose(); throw; }
+    }
+    public void CompleteClean() {
+        if(tool!=null || bridge.Length!=1 || !Remove(bridge,Path.Combine(BridgeFolder(),Lock+".pending")))
+            throw new IOException();
+    }
+    public void BindTool(string exe) {
+        string root=exe+".management";
+        PinDirectory(root);
+        Pair(BridgeFolder(),root,exe,Path.Combine(root,"use-"+Guid.NewGuid().ToString("N")+".pending"),true);
+    }
+    public static DrainReceipt Begin(string exe) {
+        var r=Reserve();
+        try {
+            r.BindTool(exe);
+            return r;
+        } catch { r.Dispose(); throw; }
+    }
+    public void Seal() {
+        // Called only after tree exit, settlement and resource release.
+        byte[] b=ProtectedData.Protect(Encoding.ASCII.GetBytes(key),null,DataProtectionScope.CurrentUser);
+        bridge.Write(b,0,b.Length);
+        bridge.Flush(true);
+    }
+    string Check(string exe,string expected,out string ticket) {
+        ticket="";
+        string folder=BridgeFolder(), root=exe+".management";
+        string pending=Path.Combine(folder,Lock+".pending");
+        // Inspect ancestors from the drive down, without traversing a link.
+        bool haveBridge=true,haveTools=true;
+        try { PinDirectory(folder); } catch(DirectoryNotFoundException) { haveBridge=false; }
+        try { PinDirectory(root); } catch(DirectoryNotFoundException) { haveTools=false; }
+        if(!haveBridge || !haveTools) {
+            if(haveBridge && Directory.GetFileSystemEntries(folder,Lock+".pending").Length!=0) return "Unknown";
+            if(haveTools && Directory.GetFileSystemEntries(root,"*.pending").Length!=0) return "Unknown";
+            return String.IsNullOrEmpty(expected)?"None":"Conflict";
+        }
+        // Match the existing Bridge then yt-dlp ordering. No waits.
+        Pin(Path.Combine(folder,Lock),0xc0000000,0,4,false);
+        Pin(Path.Combine(root,"gate.lock"),0xc0000000,0,4,false);
+        var others=Directory.GetFileSystemEntries(root,"*.pending");
+        var present=Directory.GetFileSystemEntries(folder,Lock+".pending");
+        if(present.Length==0) return others.Length==0?"None":"Unknown";
+        if(others.Length!=1) return others.Length==0?"Unknown":"Conflict";
+        string name=Path.GetFileName(others[0]);
+        Guid id;
+        if(name.Length!=44 || !name.StartsWith("use-",StringComparison.Ordinal) ||
+           !name.EndsWith(".pending",StringComparison.Ordinal) ||
+           !Guid.TryParseExact(name.Substring(4,32),"N",out id)) return "Invalid";
+        Pair(folder,root,exe,others[0],false);
+        if(tool.Length!=0 || bridge.Length==0 || bridge.Length>2048) return "Invalid";
+        byte[] bytes=new byte[(int)bridge.Length];
+        if(bridge.Read(bytes,0,bytes.Length)!=bytes.Length) return "Invalid";
+        try {
+            if(Encoding.ASCII.GetString(ProtectedData.Unprotect(bytes,null,DataProtectionScope.CurrentUser))!=key)
+                return "Invalid";
+        } catch(CryptographicException) { return "Invalid"; }
+        ticket=id.ToString("N");
+        if(String.IsNullOrEmpty(expected)) return "Recoverable";
+        if(ticket!=expected) return "Conflict";
+        // Remove the tool marker first. A partial failure retains the
+        // Bridge interlock. Existing gate and Bridge handles stay exclusive.
+        if(!Remove(tool,others[0])) return "RecoveryFailed";
+        if(Directory.GetFileSystemEntries(root,"*.pending").Length!=0) return "RecoveryFailed";
+        if(!Remove(bridge,pending)) return "RecoveryFailed";
+        return Directory.GetFileSystemEntries(folder,Lock+".pending").Length==0?"Recovered":"RecoveryFailed";
+    }
+    static bool Remove(FileStream f,string path) {
+        int flag=1;
+        if(!SetFileInformationByHandle(f.SafeFileHandle,4,ref flag,4)) return false;
+        f.Dispose();
+        return Directory.GetFileSystemEntries(Path.GetDirectoryName(path),Path.GetFileName(path)).Length==0;
+    }
+    public static string Inspect(string exe,string expected,out string ticket) {
+        ticket="";
+        try { using(var r=new DrainReceipt()) return r.Check(exe,expected,out ticket); }
+        catch(InvalidDataException) { return "Invalid"; }
+        catch(IOException) { return String.IsNullOrEmpty(expected)?"Active":"Conflict"; }
+        catch { return String.IsNullOrEmpty(expected)?"Unknown":"RecoveryFailed"; }
+    }
+    public void Dispose() {
+        for(int i=owned.Count-1;i>=0;i--) owned[i].Dispose();
+        owned.Clear();
+    }
+ }
+}
+'@
+}
+
+function Invoke-DrainInspection([string]$Expected) {
+    Initialize-DrainReceipt
+    $ticket=''
+    $exe=Join-Path $PSScriptRoot 'tools\yt-dlp.exe'
+    $state=[YtAudioDownloader.DrainReceipt]::Inspect($exe,$Expected,[ref]$ticket)
+    $message=switch($state){
+        None {'沒有待復原的下載保護。'}
+        Active {'仍有工作或讀取程序使用中，請稍後再檢查。'}
+        Recoverable {'已確認上次程序樹退出並完成收尾。可安全復原，不會自動下載。'}
+        Recovered {'已復原並重新核對。請自行開始新工作，仍須完整驗證。'}
+        Conflict {'其他工作、保護記錄或工具狀態有變，請重新檢查。'}
+        RecoveryFailed {'未能完成復原。請保留現況並重新檢查。'}
+        default {'缺少可信的收尾證據或記錄異常。請保留保護檔案並聯絡維護者。'}
+    }
+    [pscustomobject]@{State=$state;Ticket=$ticket;Message=$message}
+}

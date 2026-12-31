@@ -1,5 +1,13 @@
 # Downloader 私人 Portable
 
+## 7I-6 私人更新
+
+請先停止下載、追蹤、Monitor 與 Provider。確認沒有待處理的程序保護後，先備份舊 Manifest 及其產品檔，再以新 Manifest 核對部署。既有工具、設定、認證、Provider、Tracker、Archive 及輸出留在原處。工作階段待處理清單會在關閉時清空。要補下載請先完成操作。
+
+若測試後仍指向候選版，保留候選目錄。從日用版開啟「工具與維護 → Cookie Bridge 管理」，核對預期 Host，確認「安裝／重新註冊」，重新整理後執行「Bridge 連線檢查」。相容的 0.2.0 擴充功能可沿用。連線檢查只驗證通訊。
+
+## 既有版本移轉
+
 Phase 7I 從 7H 升級時，請一併核對 Downloader、GUI、Monitor 及來源 Metadata plugin 的 Manifest 雜湊。一般 GUI 固定清單可指定含首尾的範圍，使用 Cookie Bridge 時可在安全條件下自動接續一次。若 Host 仍指向候選版，先保留該目錄，由使用者在正式版重新註冊並檢查連線。相容且已啟用的擴充功能可沿用。
 
 日常使用固定的私人 Portable 目錄，Source checkout 可獨立保留。原地升級先停止工作並備份舊 Manifest 所列產品及 Manifest 本身。核對新包後只替換產品白名單，保留 data、downloads、工具與第三方依賴。回退時恢復原產品，另行移出僅新版新增的產品檔。多檔更新無跨檔原子性。切換後由使用者核對 Extension 位置及 Host 登錄。
