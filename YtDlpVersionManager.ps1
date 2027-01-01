@@ -500,6 +500,68 @@ namespace YtAudioDownloader {
         owned.Add(f);
         return f;
     }
+    // A credential pin is independent of a pending receipt. No cookie bytes enter a receipt.
+    FileStream credential;
+    public string CredentialPath { get; private set; }
+    public string CredentialTag { get; private set; }
+    public bool MediaActive;
+    public DrainReceipt Reservation;
+    public void Arm(FileStream lease) {
+        Reservation=Reserve();
+        byte[] proof=Encoding.ASCII.GetBytes(Identity(Reservation.bridge.SafeFileHandle,false));
+        lease.Position=16;
+        lease.Write(proof,0,proof.Length);
+        lease.SetLength(lease.Position);
+        lease.Flush(true);
+    }
+    static string AuthFolder(string exe) {
+        return Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(exe)),"data","auth");
+    }
+    public static DrainReceipt NewCredential(string root) {
+        var r=new DrainReceipt();
+        try {
+            r.PinDirectory(root);
+            string dir=root;
+            foreach(string part in new[]{"data","auth"}) {
+                dir=Path.Combine(dir,part);
+                Directory.CreateDirectory(dir);
+                r.Pin(dir,128,3,3,true);
+            }
+            string id=Guid.NewGuid().ToString("N");
+            r.CredentialPath=Path.Combine(dir,"bridge-"+id+".txt");
+            var acl=new System.Security.AccessControl.FileSecurity();
+            acl.SetAccessRuleProtection(true,false);
+            using(var me=System.Security.Principal.WindowsIdentity.GetCurrent())
+                acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(me.User,
+                    System.Security.AccessControl.FileSystemRights.FullControl,System.Security.AccessControl.AccessControlType.Allow));
+            using(var created=new FileStream(r.CredentialPath,FileMode.CreateNew,
+                System.Security.AccessControl.FileSystemRights.Read | System.Security.AccessControl.FileSystemRights.Write,FileShare.ReadWrite,4096,FileOptions.None,acl))
+                r.credential=File.Open(r.CredentialPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+            r.owned.Add(r.credential);
+            r.CredentialTag=id+"|"+Identity(r.credential.SafeFileHandle,false);
+            return r;
+        } catch { r.Dispose(); throw; }
+    }
+    FileStream ClaimCredential(string dir,string tag) {
+        string[] a=tag.Split('|');
+        Guid id;
+        if(a.Length!=2 || !Guid.TryParseExact(a[0],"N",out id)) throw new InvalidDataException();
+        CredentialPath=Path.Combine(dir,"bridge-"+id.ToString("N")+".txt");
+        var f=Marker(CredentialPath,false);
+        if(Identity(f.SafeFileHandle,false)!=a[1]) throw new InvalidDataException();
+        return f;
+    }
+    public void RemoveCredential() {
+        if(MediaActive || credential==null) throw new IOException();
+        credential.Dispose();
+        var file=ClaimCredential(Path.GetDirectoryName(CredentialPath),CredentialTag);
+        if(!Remove(file,CredentialPath)) throw new IOException();
+    }
+    public void DeferCredential(DrainReceipt owner,string exe) {
+        if(owner.MediaActive || key==null || !String.Equals(Path.GetDirectoryName(owner.CredentialPath),
+            AuthFolder(exe),StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+        key+="|Credential|"+owner.CredentialTag;
+    }
     static string BridgeFolder() {
         string local=Environment.GetEnvironmentVariable("LOCALAPPDATA");
         if(String.IsNullOrEmpty(local) || local.Length<3 || local[1]!=':' || local[2]!='\\')
@@ -577,13 +639,21 @@ namespace YtAudioDownloader {
         if(tool.Length!=0 || bridge.Length==0 || bridge.Length>2048) return "Invalid";
         byte[] bytes=new byte[(int)bridge.Length];
         if(bridge.Read(bytes,0,bytes.Length)!=bytes.Length) return "Invalid";
+        FileStream deferred=null;
         try {
-            if(Encoding.ASCII.GetString(ProtectedData.Unprotect(bytes,null,DataProtectionScope.CurrentUser))!=key)
-                return "Invalid";
+            string proof=Encoding.ASCII.GetString(ProtectedData.Unprotect(bytes,null,DataProtectionScope.CurrentUser));
+            if(proof!=key) {
+                string prefix=key+"|Credential|";
+                if(!proof.StartsWith(prefix,StringComparison.Ordinal)) return "Invalid";
+                string dir=AuthFolder(exe);
+                PinDirectory(dir);
+                deferred=ClaimCredential(dir,proof.Substring(prefix.Length));
+            }
         } catch(CryptographicException) { return "Invalid"; }
         ticket=id.ToString("N");
         if(String.IsNullOrEmpty(expected)) return "Recoverable";
         if(ticket!=expected) return "Conflict";
+        if(deferred!=null && !Remove(deferred,CredentialPath)) return "RecoveryFailed";
         // Remove the tool marker first. A partial failure retains the
         // Bridge interlock. Existing gate and Bridge handles stay exclusive.
         if(!Remove(tool,others[0])) return "RecoveryFailed";

@@ -1,5 +1,4 @@
 """Native framing and filesystem contracts on a disposable Windows root."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,7 +23,7 @@ env = dict(os.environ, COOKIE_BRIDGE_ROOT=str(root), LOCALAPPDATA=str(local), TE
 (auth / "cookie-bridge-config.json").write_text(json.dumps({"extensionId": origin.split("/")[2]}), encoding="utf-8")
 cookie.write_bytes(b"# Netscape HTTP Cookie File\r\n.youtube.com\tTRUE\t/\tTRUE\t0\tFIXTURE\tSYNTHETIC\r\n")
 request.write_text('{"fixture":"untouched"}', encoding="utf-8")
-before = [hashlib.sha256(file.read_bytes()).hexdigest() for file in (cookie, request)]
+before = [file.read_bytes() for file in (cookie, request)]
 
 
 def run(*args):
@@ -97,7 +96,7 @@ with spawn("diagnose", "--timeout", "3") as controller:
         assert receive(process) == {"type": "no_request"}
         assert finish(process)[0] == 0
     assert finish(controller) == (9, "diagnostic-extension-too-old")
-assert before == [hashlib.sha256(file.read_bytes()).hexdigest() for file in (cookie, request)]
+assert before == [file.read_bytes() for file in (cookie, request)]
 assert not any(diagnostic.parent.iterdir())
 print("PASS timeout and legacy detection leave synthetic Cookie and export request byte-identical")
 
@@ -108,8 +107,14 @@ with spawn("diagnose", "--timeout", "2") as controller:
     blocked_install = run("install", "--extension-id", "invalid-test-id")
     assert blocked_install.returncode == 1 and "coordination lock" in blocked_install.stderr
     assert finish(controller)[0] == 8
-assert before == [hashlib.sha256(file.read_bytes()).hexdigest() for file in (cookie, request)]
+assert before == [file.read_bytes() for file in (cookie, request)]
 print("PASS active Bridge operation blocks export and install before writes")
+
+# A standalone export must leave an existing file untouched.
+assert run("export", "--timeout", "10").returncode != 0
+assert cookie.read_bytes() == before[0]
+cookie.unlink()  # this fixture owns the sentinel
+print("PASS standalone export protects unknown file")
 
 # A late native reply must not publish into the next request.
 request.unlink()
@@ -135,6 +140,7 @@ with spawn("export", "--timeout", "10") as expired, spawn(origin) as late:
         assert finish(newer)[0] == 0 and b"OLD" not in cookie.read_bytes()
 print("PASS expired response cannot overwrite a newer claim")
 
+cookie.unlink()  # release the explicitly requested fixture output
 # Production export framing still accepts a legacy hello.
 with spawn("export", "--timeout", "10") as controller:
     deadline = time.monotonic() + 5

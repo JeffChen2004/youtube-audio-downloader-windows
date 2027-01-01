@@ -66,13 +66,14 @@ public static class VideoBatchFixture {
         var gate = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),"YouTube Audio Downloader","cookie-bridge-download.lock");
         try { using (File.Open(gate,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)) { return 92; } }
         catch (IOException) {}
-        if (args[0] == "export") {
+        if (args[0] == "export-session") {
             File.AppendAllText(trace, "export\n");
-            File.WriteAllText(Environment.GetEnvironmentVariable("YAD_BATCH_COOKIE"),
+            var tag=Environment.GetEnvironmentVariable("YAD_BRIDGE_FILE").Split('|')[0];
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("YAD_BATCH_COOKIE")),"bridge-"+tag+".txt"),
                 ".example.invalid\tTRUE\t/\tFALSE\t0\tfixture\tfake\n");
             return 0;
         }
-        if (args[0] == "validate") {
+        if (args[0] == "validate-session") {
             File.AppendAllText(trace, "validate" + (Array.IndexOf(args, "--require-premium") >= 0 ? ":premium" : "") + "\n");
             if (Environment.GetEnvironmentVariable("YAD_BATCH_EXPECT_FILTER") == "1" &&
                 args[2] != "https://www.youtube.com/watch?v=FIXEDPROBE1") return 4;
@@ -173,6 +174,7 @@ function Invoke-TestBatch([string[]]$Ids,[switch]$Cancel,[switch]$Reject,[switch
         $events=$Script:GuiDownloadWorker.Events.ToArray()
         $result=@($events | Where-Object Result)[-1]
         $trace=@(Get-Content -LiteralPath $env:YAD_BATCH_TRACE)
+        if ([IO.Directory]::GetFiles("$AppRoot\data\auth",'bridge-*.txt').Length) { throw 'session credential retained' }
         $lease=Enter-CookieBridgeDownloadLease
         $lease.Dispose()
         if ($Script:DownloadContext -or $Script:ActiveProcess -or $Script:DownloadJobHandle -ne [IntPtr]::Zero -or

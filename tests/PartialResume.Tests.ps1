@@ -47,6 +47,10 @@ function EmitItem($i,$done){
         $q.Enqueue("O__YAD_BOUNDARY__$i")
     }
     $j='{"id":"'+$id+'","playlist_index":'+$i+'}'
+    if($n -ge 12 -and ($i -le 6 -or ($n -eq 13 -and $i -eq 140))){
+        $q.Enqueue("EERROR: YAD destination already exists $j")
+        return
+    }
     $q.Enqueue('O__YAD_PREFERRED_FORMAT__'+$j.Replace('}',',"playlist_count":'+$total+',"n_entries":'+$size+',"format_id":"251"}'))
     if($done){
         $q.Enqueue('O__YAD_FINALIZED__'+$j)
@@ -70,21 +74,22 @@ function Invoke-PreparedDownload {
             $q.Enqueue("O__YAD_BOUNDA")
         }
         if($n -eq 4){$q.Enqueue('EERROR: HTTP Error 403: Forbidden')}
-        if($n -ne 5 -and $cut -lt $last){$q.Enqueue("O[download] Downloading item $($cut-$origin+2+[int]($n -eq 3)) of $size")}
+        if($n -lt 12 -and $n -ne 5 -and $cut -lt $last){$q.Enqueue("O[download] Downloading item $($cut-$origin+2+[int]($n -eq 3)) of $size")}
         if($n -in 8,9){$q.Enqueue('O__YAD_FINALIZED__{"id":"'+$map.Ids[-1]+'","playlist_index":'+$cut+'}')}
         $q.Enqueue("E$expiry")
     }else{
         $resumeJob.Started=$true
         $trace.next=$start
-        if($n -eq 10){EmitItem $start $false;$q.Enqueue("E$expiry")}
+        if($n -in 10,15){EmitItem $start $false;$q.Enqueue("E$expiry")}
+        elseif($n -eq 14){EmitItem $start $true; $Script:GuiDownloadWorker.Stop.IsSet=$true}
         else{
-            foreach($i in $start..$last){EmitItem $i $true}
+            foreach($i in $start..$last){EmitItem $i ($n -ne 16 -or $i -ne 140)}
             $q.Enqueue('O__YAD_PLAYLIST_FINISHED__{"id":"PLtest","playlist_count":'+$total+'}')
         }
     }
     Drain-DownloadProcessOutput $ctx
-    $resumeJob.Failed=(!$resumeJob.Attempt -or $n -eq 10)
-    Resolve-DownloadResults $s $false $resumeJob.Failed
+    $resumeJob.Failed=(!$resumeJob.Attempt -or $n -in 10,15)
+    Resolve-DownloadResults $s $Script:GuiDownloadWorker.Stop.IsSet $resumeJob.Failed
     $s.TreeExited=$s.Drained=$resumeJob.Released=$true
     $s.BoundaryVerified=Test-PlaylistBoundary $resumeJob.Boundary $s
     $resumeJob.Result=$s
@@ -95,8 +100,10 @@ $startButton=@{};$cancelButton=@{}
 $ToolsRoot=$MetadataPluginRoot=$EvidenceRoot
 $Script:GuiDownloadWorker=@{Stop=@{IsSet=$false};Events=[Collections.Concurrent.ConcurrentQueue[object]]::new()}
 $errors=0
-foreach($n in 1..11){
+foreach($n in 1..16){
+    $Script:GuiDownloadWorker.Stop.IsSet=$false
     $origin=1;$end=0;$total=$last=181;$cut=94
+    if($n -ge 12){$cut=126}
     if($n -eq 2){$origin=106;$end=$last=123;$cut=110}
     if($n -in 8,9){$origin=93;$last=$end=$cut=94}
     $rows=@($origin..$last|ForEach-Object {$id=if($n -eq 6 -and $_ -eq 97){94}else{$_};"PLtest $total $_ fixture"+$id.ToString('0000')})
@@ -108,6 +115,22 @@ foreach($n in 1..11){
     if($end){$request.Range=@{Start=$origin;End=$end;Spec="$origin-$end";Hint='fixture'}}
     Invoke-RecoverablePlaylist $request
     $s=$trace.final
+    if($n -ge 12){
+        $reason=switch($n){12 {'ResumeCompleted'} 14 {'UserCancelled'} 15 {'RetryLimitReached'} default {'ResumeAttemptFailed'}}
+        $outcome=switch($n){12 {'成功完成'} 14 {'已取消'} 15 {'再次發生認證失效，已用完本次自動接續機會'} default {'未完成，請查看停止原因'}}
+        $summary=@($logs -match '自動接續結果') -join ''
+        $pass=$trace.next -eq 126 -and $trace.export -eq 2 -and $trace.validate -eq 2 -and $trace.media -eq 2 -and
+            $trace.result -eq $(if($n -eq 14){'cancelled'}else{'failed'}) -and
+            $s.Failed.Count -eq (6+[int]($n -eq 13)) -and !(1..6|Where-Object {!$s.Failed.Contains("playlist:$_")}) -and
+            $summary.Contains("重新認證結果：成功。自動接續結果：$outcome。") -and
+            ($logs -match "ResumeSucceeded=$($n -eq 12) StopReason=$reason ") -and
+            ($n -ne 12 -or ($s.Success.Count -eq 175 -and !$s.Unknown.Count -and !$s.Skipped.Count -and
+                $summary.Contains('接續後成功：56 項') -and $logs -contains '未執行：0')) -and
+            ($n -ne 16 -or $s.Unknown.Contains('playlist:140'))
+        if(!$pass){$errors++}
+        "C$n pass=$pass overall=$($trace.result) success=$($s.Success.Count) failed=$($s.Failed.Count) unknown=$($s.Unknown.Count) $summary"
+        continue
+    }
     $actual="$($trace.next)/$($s.Success.Count)/$($s.Unknown.Count)"
     $want=switch($n){2 {'111/17/1'} 3 {'96/179/2'} 4 {'0/93/1'} 5 {'94/181/0'} 8 {'0/1/1'} 9 {'0/1/1'} 10 {'95/93/2'} 11 {'0/93/1'} default {'95/180/1'}}
     $pass=$actual -eq $want -and $trace.export -eq 2 -and $trace.validate -eq 2 -and $trace.snapshot -eq 2 -and

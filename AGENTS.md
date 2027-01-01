@@ -71,5 +71,6 @@
 - Coordinate managed yt-dlp invocations with the per-executable lease. When both locks are needed, acquire Tracker state before the yt-dlp lease. See `docs/yt-dlp-version-management.md` for publication, cancellation, and interrupted-operation handling.
 - Do not treat the runtime availability of a particular development machine as a repository invariant.
 - Never log or commit Cookie values, PO Token values, browser session material, or authentication state.
+- Managed Bridge credentials are per attempt. Reserve Pending before export, hold the download lease through the last consumer and identity-checked cleanup, and require sealed recovery evidence before deferred removal. Never sweep files by name, delete standalone exports or user inputs, or record credential contents or hashes.
 - Cookie Bridge management requires explicit confirmation before changing the current-user host. Treat registry lookups as routing evidence and a matched Native Messaging challenge as connection evidence. Keep the diagnostic protocol and files separate from Cookie export, and preserve download/Bridge/Monitor coordination and legacy compatibility.
 - Downloaded media, runtime binaries, tracker runtime state, archives, and other generated runtime artifacts must not be accidentally committed.

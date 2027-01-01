@@ -75,13 +75,13 @@ namespace YouTubeCookieBridge
                         return Diagnose(args.Skip(1).ToArray());
                     }
                 }
-                if (command == "validate") return Validate(args.Skip(1).ToArray());
-                if (command == "export")
+                if (command == "validate" || command == "validate-session") return Validate(args.Skip(1).ToArray(), command == "validate-session");
+                if (command == "export" || command == "export-session")
                 {
-                    using (EnterLease("download", true))
+                    using (EnterLease("download", true, command == "export-session"))
                     using (EnterLease("operation"))
                     {
-                        return Export(args.Skip(1).ToArray());
+                        return Export(args.Skip(1).ToArray(), command == "export-session");
                     }
                 }
                 if (command == "status") return Status();
@@ -149,7 +149,51 @@ namespace YouTubeCookieBridge
             };
         }
 
-        private static FileStream EnterLease(string operation, bool allowParent = false)
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct FileInfoByHandle {
+            public uint attributes, createdLow, createdHigh, accessLow, accessHigh,
+                writtenLow, writtenHigh, serial, sizeHigh, sizeLow, links, high, low;
+        }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h,out FileInfoByHandle i);
+
+        static string SessionPath(BridgePaths paths,string tag)
+        {
+            if (String.IsNullOrEmpty(tag) || !Regex.IsMatch(tag,@"\A[a-f0-9]{32}\|[0-9]+(\.[0-9]+){4}\z"))
+                throw new InvalidDataException();
+            return Path.Combine(paths.AuthDirectory,"bridge-"+tag.Substring(0,32)+".txt");
+        }
+
+        static void CheckSession(FileStream file,string tag)
+        {
+            FileInfoByHandle i;
+            if (!GetFileInformationByHandle(file.SafeFileHandle,out i) || (i.attributes & 1040)!=0 ||
+                i.links!=1 || (i.high==0 && i.low==0) ||
+                String.Join(".",i.serial,i.high,i.low,i.createdHigh,i.createdLow)!=tag.Substring(33))
+                throw new InvalidDataException();
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string path,uint access,uint share,
+            IntPtr sec,uint mode,uint flags,IntPtr template);
+
+        // Only a joined writer can attest to the exact pre-export reservation.
+        static void CheckReservation(FileStream lease,string path)
+        {
+            using (var marker=CreateFileW(path,0,7,IntPtr.Zero,3,0x00200000,IntPtr.Zero))
+            {
+                FileInfoByHandle i;
+                if (marker.IsInvalid || !GetFileInformationByHandle(marker,out i) ||
+                    (i.attributes & 1040)!=0 || i.links!=1 || i.sizeHigh!=0 || i.sizeLow!=1)
+                    throw new IOException();
+                string expected=String.Join(".",i.serial,i.high,i.low,i.createdHigh,i.createdLow);
+                byte[] bytes=new byte[expected.Length];
+                if (lease.Length!=16+bytes.Length || lease.Read(bytes,0,bytes.Length)!=bytes.Length ||
+                    Encoding.ASCII.GetString(bytes)!=expected) throw new IOException();
+            }
+        }
+
+        private static FileStream EnterLease(string operation, bool allowParent = false, bool managed = false)
         {
             string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
             if (String.IsNullOrWhiteSpace(local) || !Path.IsPathRooted(local))
@@ -173,7 +217,10 @@ namespace YouTubeCookieBridge
                             throw new IOException();
                     }
                     else lease = File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                    if (File.Exists(path + ".pending")) throw new IOException();
+                    if (managed) {
+                        if (!allowParent || String.IsNullOrEmpty(owner)) throw new IOException();
+                        CheckReservation(lease,path+".pending");
+                    } else if (File.Exists(path + ".pending")) throw new IOException();
                     return lease;
                 }
                 catch { if (lease != null) lease.Dispose(); throw; }
@@ -231,44 +278,76 @@ namespace YouTubeCookieBridge
             return 0;
         }
 
-        private static int Export(string[] args)
+        // Legacy requests omit control. Open briefly so an exited GUI cannot be kept alive by a waiter.
+        private static bool ExportActive(string control)
+        {
+            if (String.IsNullOrEmpty(control)) return true;
+            if (!Regex.IsMatch(control, @"\A[a-f0-9]{32}\z")) return false;
+            try
+            {
+                using (var signal = EventWaitHandle.OpenExisting(@"Local\YAD.Export." + control,
+                    System.Security.AccessControl.EventWaitHandleRights.Synchronize))
+                    return !signal.WaitOne(0);
+            }
+            catch (SystemException) { return false; }
+        }
+
+        private static int Export(string[] args, bool managed)
         {
             BridgePaths paths = GetPaths();
+            string tag = Environment.GetEnvironmentVariable("YAD_BRIDGE_FILE");
+            Environment.SetEnvironmentVariable("YAD_BRIDGE_FILE", null);
+            if (managed) {
+                paths.CookieFile = SessionPath(paths,tag);
+                using (var file = File.Open(paths.CookieFile,FileMode.Open,FileAccess.Read,FileShare.ReadWrite))
+                    CheckSession(file,tag);
+            }
             Dictionary<string, object> config = ReadJson(paths.ConfigFile);
             string extensionId = GetString(config, "extensionId");
             if (!IsValidExtensionId(extensionId))
                 throw new InvalidOperationException("Cookie Bridge is not installed. Run cookie-bridge install first.");
 
+            string control = Environment.GetEnvironmentVariable("YAD_EXPORT_CONTROL");
+            if ((managed && String.IsNullOrEmpty(control)) || !ExportActive(control)) return 2;
             int timeoutSeconds;
             if (!Int32.TryParse(GetOption(args, "--timeout", "120"), out timeoutSeconds) || timeoutSeconds < 10 || timeoutSeconds > 600)
                 throw new ArgumentException("--timeout must be between 10 and 600 seconds.");
 
+            if (!managed && File.Exists(paths.CookieFile)) throw new IOException();
             EnsureSecureDirectory(paths.AuthDirectory);
             using (EnterLease("publication"))
             {
-                SafeDelete(paths.CookieFile);
                 SafeDelete(paths.RequestFile);
                 SafeDelete(paths.RequestClaimFile);
                 SafeDelete(paths.ResultFile);
             }
 
             string requestId = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            // A legacy Host rejects non-64-character identifiers before dispatch.
+            if (managed) requestId = "S"+requestId;
             DateTime expires = DateTime.UtcNow.AddSeconds(timeoutSeconds);
-            WriteJsonAtomic(paths.RequestFile, new Dictionary<string, object>
+            var pending = new Dictionary<string, object>
             {
                 { "requestId", requestId },
                 { "createdUtc", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) },
                 { "expiresUtc", expires.ToString("o", CultureInfo.InvariantCulture) }
-            });
+            };
+            if (managed) pending.Add("session",tag);
+            if (!String.IsNullOrEmpty(control)) pending.Add("control", control);
+            WriteJsonAtomic(paths.RequestFile, pending);
+            var waiting = Stopwatch.StartNew();
+            bool signalled = NotifyEvent(paths, "wake", true);
             Console.WriteLine("Cookie export pending");
 
             while (DateTime.UtcNow < expires)
             {
                 Thread.Sleep(500);
+                if (!ExportActive(control)) break;
                 Dictionary<string, object> result = TryReadJson(paths.ResultFile);
                 if (result == null || !String.Equals(GetString(result, "requestId"), requestId, StringComparison.Ordinal))
                     continue;
 
+                Console.WriteLine("BridgeWait" + (signalled ? "Signalled" : "Polling") + " ms=" + waiting.ElapsedMilliseconds);
                 bool success = GetBoolean(result, "success");
                 SafeDelete(paths.ResultFile);
                 SafeDelete(paths.RequestFile);
@@ -276,10 +355,10 @@ namespace YouTubeCookieBridge
                 if (success && IsValidCookieFile(paths.CookieFile))
                 {
                     Console.WriteLine("Cookie export successful");
-                    Console.WriteLine("Cookie file: " + paths.CookieFile);
+                    if (!managed) Console.WriteLine("Cookie file: " + paths.CookieFile);
                     return 0;
                 }
-                SafeDelete(paths.CookieFile);
+
                 Console.Error.WriteLine("Cookie export failed: native host rejected the export");
                 return 2;
             }
@@ -289,9 +368,8 @@ namespace YouTubeCookieBridge
                 SafeDelete(paths.RequestFile);
                 SafeDelete(paths.RequestClaimFile);
                 SafeDelete(paths.ResultFile);
-                SafeDelete(paths.CookieFile);
             }
-            Console.Error.WriteLine("Cookie export failed: timed out waiting for Chrome extension");
+            Console.Error.WriteLine(ExportActive(control) ? "Cookie export failed: timed out waiting for Chrome extension" : "Cookie export cancelled");
             return 2;
         }
 
@@ -312,9 +390,16 @@ namespace YouTubeCookieBridge
                 ? ids[0].Groups[1].Value : null;
         }
 
-        private static int Validate(string[] args)
+        private static int Validate(string[] args, bool managed)
         {
             BridgePaths paths = GetPaths();
+            string tag = Environment.GetEnvironmentVariable("YAD_BRIDGE_FILE");
+            Environment.SetEnvironmentVariable("YAD_BRIDGE_FILE", null);
+            if (managed) {
+                paths.CookieFile = SessionPath(paths,tag);
+                using (var file = File.Open(paths.CookieFile,FileMode.Open,FileAccess.Read,FileShare.ReadWrite))
+                    CheckSession(file,tag);
+            }
             string url = GetOption(args, "--url", null);
             string expectedId = ValidationTarget(url);
             if (String.IsNullOrEmpty(expectedId))
@@ -358,7 +443,7 @@ namespace YouTubeCookieBridge
             Directory.CreateDirectory(manager);
             using (var gate = File.Open(Path.Combine(manager, "gate.lock"), FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read))
             using (var pin = File.Open(ytDlp, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (EnterLease("download", true))
+            using (EnterLease("download", true, managed))
             using (EnterLease("operation"))
             {
                 if (!IsValidCookieFile(paths.CookieFile))
@@ -509,6 +594,68 @@ namespace YouTubeCookieBridge
             return true;
         }
 
+        // Local, per-user and per-installation hints only. No credentials or
+        // request identifiers cross these events. The normal claim is authoritative.
+        static string NotificationName(BridgePaths paths, string kind)
+        {
+            string key;
+            using (var identity = WindowsIdentity.GetCurrent())
+                key = identity.User.Value + "|" + paths.Root.TrimEnd('\\', '/').ToUpperInvariant();
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return @"Local\YAD.Bridge.1." + BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "") + "." + kind;
+        }
+
+        static bool NotifyEvent(BridgePaths paths, string kind, bool signal)
+        {
+            try
+            {
+                EventWaitHandle handle;
+                if (!EventWaitHandle.TryOpenExisting(NotificationName(paths, kind), out handle)) return false;
+                using (handle) return !signal || handle.Set();
+            }
+            catch (WaitHandleCannotBeOpenedException) { return false; }
+            catch (SystemException) { return false; }
+        }
+
+        static void Reply(BridgePaths paths, Dictionary<string, object> hello, Dictionary<string, object> message)
+        {
+            if (GetString(hello, "notifyVersion") == "1" && NotifyEvent(paths, "demand", false))
+                message["notifyVersion"] = 1;
+            WriteNativeMessage(message);
+        }
+
+        static int Watch(BridgePaths paths)
+        {
+            if (!NotifyEvent(paths, "demand", false)) return 0;
+            bool created;
+            using (var wake = new EventWaitHandle(false, EventResetMode.AutoReset, NotificationName(paths, "wake"), out created))
+            using (var closed = new ManualResetEvent(false))
+            {
+                if (!created) return 0;
+                // A watch port is strictly one-shot. EOF or any extra input closes it.
+                var reader = new Thread(delegate() {
+                    try { Console.OpenStandardInput().ReadByte(); } catch (SystemException) { }
+                    finally { try { closed.Set(); } catch (ObjectDisposedException) { } }
+                });
+                reader.IsBackground = true;
+                reader.Start();
+                var clock = Stopwatch.StartNew();
+                WriteNativeMessage(new Dictionary<string, object> { { "type", "watching" } });
+                var handles = new WaitHandle[] { closed, wake };
+                while (clock.Elapsed < TimeSpan.FromMinutes(15) && NotifyEvent(paths, "demand", false))
+                {
+                    // Arm before checking to cover a request published during startup.
+                    if (File.Exists(paths.RequestFile))
+                    {
+                        WriteNativeMessage(new Dictionary<string, object> { { "type", "wake" } });
+                        break;
+                    }
+                    if (WaitHandle.WaitAny(handles, 30000) == 0) break;
+                }
+            }
+            return 0;
+        }
+
         private static int RunNativeHost(string[] args)
         {
             BridgePaths paths = GetPaths();
@@ -521,6 +668,8 @@ namespace YouTubeCookieBridge
                 return 5;
             }
             Dictionary<string, object> hello = ReadNativeMessage();
+            if (hello != null && GetString(hello, "type") == "watch" && GetString(hello, "version") == "1")
+                return Watch(paths);
             if (hello == null || GetString(hello, "type") != "hello" || GetString(hello, "version") != "1")
                 throw new InvalidDataException("Expected extension hello message.");
             // Diagnostic parsing, source/nonce rejection and failures stay
@@ -532,7 +681,7 @@ namespace YouTubeCookieBridge
             {
                 if (!File.Exists(paths.RequestFile))
                 {
-                    WriteNativeMessage(new Dictionary<string, object> { { "type", "no_request" } });
+                    Reply(paths, hello, new Dictionary<string, object> { { "type", "no_request" } });
                     return 0;
                 }
                 try
@@ -547,7 +696,15 @@ namespace YouTubeCookieBridge
                 Dictionary<string, object> request = ReadJson(paths.RequestClaimFile);
                 string requestId = GetString(request, "requestId");
                 DateTime expiresUtc;
-                if (requestId.Length != 64 || !DateTime.TryParse(GetString(request, "expiresUtc"), null, DateTimeStyles.RoundtripKind, out expiresUtc) || expiresUtc.ToUniversalTime() <= DateTime.UtcNow)
+                string control = GetString(request, "control");
+                string tag = GetString(request,"session");
+                bool managed = !String.IsNullOrEmpty(tag);
+                if (managed) paths.CookieFile = SessionPath(paths,tag);
+                bool validId = managed ? requestId.Length==65 && requestId[0]=='S' && !String.IsNullOrEmpty(control)
+                                       : requestId.Length==64;
+                if (!validId || !ExportActive(control) ||
+                    !DateTime.TryParse(GetString(request, "expiresUtc"), null, DateTimeStyles.RoundtripKind, out expiresUtc) ||
+                    expiresUtc.ToUniversalTime() <= DateTime.UtcNow)
                 {
                     WriteNativeMessage(new Dictionary<string, object> { { "type", "result" }, { "success", false }, { "message", "export request expired" } });
                     return 6;
@@ -558,7 +715,9 @@ namespace YouTubeCookieBridge
                 Dictionary<string, object> export = ReadNativeMessage();
                 publication = EnterLease("publication");
                 var current = TryReadJson(paths.RequestClaimFile);
-                if (current == null || GetString(current, "requestId") != claimedId || expiresUtc.ToUniversalTime() <= DateTime.UtcNow)
+                if (!ExportActive(control) || current == null || GetString(current, "requestId") != claimedId ||
+                    GetString(current,"session") != tag || GetString(current,"control") != control ||
+                    expiresUtc.ToUniversalTime() <= DateTime.UtcNow)
                     return 6;
                 if (export == null || !String.Equals(GetString(export, "type"), "cookie_export", StringComparison.Ordinal) ||
                     !String.Equals(GetString(export, "requestId"), requestId, StringComparison.Ordinal))
@@ -567,7 +726,7 @@ namespace YouTubeCookieBridge
                 object rawCookies;
                 if (!export.TryGetValue("cookies", out rawCookies))
                     throw new InvalidDataException("Cookie export did not include cookies.");
-                int written = WriteNetscapeCookieFile(paths.CookieFile, AsObjectSequence(rawCookies));
+                int written = WriteNetscapeCookieFile(paths.CookieFile, AsObjectSequence(rawCookies), tag);
                 if (written == 0)
                     throw new InvalidDataException("No allowed YouTube or Google cookies were received.");
 
@@ -579,7 +738,7 @@ namespace YouTubeCookieBridge
                 });
                 publication.Dispose();
                 publication = null;
-                WriteNativeMessage(new Dictionary<string, object> { { "type", "result" }, { "success", true }, { "cookieCount", written } });
+                Reply(paths, hello, new Dictionary<string, object> { { "type", "result" }, { "success", true }, { "cookieCount", written } });
                 return 0;
             }
             catch (Exception ex)
@@ -588,7 +747,7 @@ namespace YouTubeCookieBridge
                 if (publication == null) publication = EnterLease("publication");
                 var request = TryReadJson(paths.RequestClaimFile);
                 if (request == null || GetString(request, "requestId") != claimedId) return 7;
-                TryDelete(paths.CookieFile);
+
                 TryDelete(paths.RequestClaimFile);
                 WriteJsonAtomic(paths.ResultFile, new Dictionary<string, object>
                 {
@@ -601,7 +760,7 @@ namespace YouTubeCookieBridge
             finally { if (publication != null) publication.Dispose(); }
         }
 
-        private static int WriteNetscapeCookieFile(string path, IEnumerable<object> rawCookies)
+        private static int WriteNetscapeCookieFile(string path, IEnumerable<object> rawCookies, string tag=null)
         {
             List<CookieRecord> cookies = new List<CookieRecord>();
             foreach (object raw in rawCookies.Take(2000))
@@ -660,7 +819,17 @@ namespace YouTubeCookieBridge
                     .Append(cookie.Value).Append("\r\n");
             }
             if (unique.Count == 0) return 0;
-            WriteTextAtomic(path, text.ToString());
+            if (unique.Count==0) return 0;
+            // Standalone export is an explicit deliverable. Never replace an unknown file.
+            using (var file = File.Open(path, String.IsNullOrEmpty(tag) ? FileMode.CreateNew : FileMode.Open,
+                FileAccess.Write, FileShare.Read))
+            {
+                if (!String.IsNullOrEmpty(tag)) CheckSession(file,tag);
+                if (file.Length!=0) throw new InvalidDataException();
+                byte[] data=new UTF8Encoding(false).GetBytes(text.ToString());
+                file.Write(data,0,data.Length);
+                file.Flush(true);
+            }
             return unique.Count;
         }
 

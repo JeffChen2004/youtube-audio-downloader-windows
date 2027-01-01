@@ -4,7 +4,9 @@
 
 請先停止下載、追蹤、Monitor 與 Provider。確認沒有待處理的程序保護後，先備份舊 Manifest 及其產品檔，再以新 Manifest 核對部署。既有工具、設定、認證、Provider、Tracker、Archive 及輸出留在原處。工作階段待處理清單會在關閉時清空。要補下載請先完成操作。
 
-若測試後仍指向候選版，保留候選目錄。從日用版開啟「工具與維護 → Cookie Bridge 管理」，核對預期 Host，確認「安裝／重新註冊」，重新整理後執行「Bridge 連線檢查」。相容的 0.2.0 擴充功能可沿用。連線檢查只驗證通訊。
+切回正式目錄前，先等所有工作安全結束並記下原載入來源。若 Chrome 載入的是候選目錄，單按重新載入仍會指向該目錄。移除候選未封裝項目並保留其檔案，再用「載入未封裝項目」選正式版的 tools/cookie-bridge/extension。若已在正式目錄，重新載入即可。確認版本 0.3.0、來源與固定 ID fijankghajiibgecbhcplneaebaijgma。舊 Host 即使握手成功也不能處理新版受管匯出。
+
+若測試後仍指向候選版，保留候選目錄。從日用版開啟「工具與維護 → Cookie Bridge 管理」，核對預期 Host，確認「安裝／重新註冊」，重新整理後執行「Bridge 連線檢查」。0.2.0 可沿用輪詢；要啟用受控通知，請將 Extension 重新載入為 0.3.0 並使用對應新版 Host。連線檢查只驗證通訊。
 
 ## 既有版本移轉
 
@@ -16,7 +18,7 @@ Phase 7I 從 7H 升級時，請一併核對 Downloader、GUI、Monitor 及來源
 ## 首次使用
 
 - 在「工具與維護 → 版本與依賴」查看實際狀態。yt-dlp、FFmpeg／FFprobe、Deno 與 bgutil provider/plugin 會按需取得，首次取得 bgutil provider 需要 PATH 上有 Git。FFmpeg 與 FFprobe 從同一壓縮檔取得，已有的執行檔會保留。保留來源模式明確載入包內 Metadata plugin 與產品修補後的 bgutil plugin。啟動 GUI 本身可以在沒有 Git checkout 和這些下載依賴的情況下使用。
-- 確認下載位置及登入方式。Phase 7 私人 ZIP 包含 Cookie Bridge 管理與 Extension `0.2.0`。從「工具與維護 → Cookie Bridge 管理」開啟 Extension 資料夾，在目標 Chrome profile 手動載入，回到管理視窗確認註冊與握手。舊 Phase 6D ZIP 的 Bridge 設定依其包內手冊。步驟見 [Cookie Bridge](../tools/cookie-bridge/README.md)。其他登入方式依 [使用說明](../README.md)。
+- 確認下載位置及登入方式。Phase 7 私人 ZIP 包含 Cookie Bridge 管理與 Extension `0.3.0`。從「工具與維護 → Cookie Bridge 管理」開啟 Extension 資料夾，在目標 Chrome profile 手動載入，回到管理視窗確認註冊與握手。舊 Phase 6D ZIP 的 Bridge 設定依其包內手冊。步驟見 [Cookie Bridge](../tools/cookie-bridge/README.md)。其他登入方式依 [使用說明](../README.md)。
 - Music Renamer 為選用功能。到「工具與維護」指定已核對來源的獨立 `MusicRenamer.exe`，或指定具有專屬環境的 Source checkout。
 
 ## 單支影片實測

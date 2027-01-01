@@ -4,6 +4,12 @@ Windows PowerShell WinForms 工具，可下載一支或多支 YouTube 影片及�
 
 請只下載你有權存取及保存的內容，並遵守 YouTube 服務條款、著作權法與內容授權。本工具不會繞過 DRM。
 
+## 7I-7F 升級
+
+請同步更新下載器、Bridge CLI 與 Native Host。要使用通知加速，請確認 Chrome 載入正式目錄的 Extension 0.3.0，並在 Bridge 管理核對 Host 路由及連線。詳見[私人版移轉](docs/private-portable.md)。
+
+重新認證、接續及整體下載分開顯示結果。接續成功仍可能有先前失敗項目，請檢查整體摘要與待處理清單。既有輸出不會因接續而被覆寫。
+
 ## 系統需求
 
 - Windows 10/11
@@ -168,7 +174,7 @@ Extension ID 由 manifest public key 固定；該 ID 不是登入憑證。
 
 開啟「工具與維護 → Cookie Bridge 管理」，檢查生效的 Manifest 與 Host EXE 路徑。首次註冊或切換到新安裝時，確認比較視窗中的舊、新路徑。這會變更目前 Windows 帳號的 Native Messaging host 指向。關閉其他 Downloader 並等候相關下載、CLI 匯出及排程工作結束後，再確認註冊。
 
-保持 Chrome 開啟，載入或重新載入 `0.2.0` Extension，再按「Bridge 連線檢查」。這次檢查只測原生握手。舊版 Extension 仍相容既有匯出流程，使用連線檢查前需更新。
+保持 Chrome 開啟，載入或重新載入 `0.3.0` Extension，再按「Bridge 連線檢查」。這次檢查只測原生握手。0.2.0 仍支援原本的輪詢與連線檢查。0.3.0 可在 GUI 選用 Bridge 時預先連線，不會提前匯出。詳見 [通知與備援](tools/cookie-bridge/README.md)。
 
 手動 CLI 入口仍可使用：
 
@@ -181,6 +187,8 @@ Installer 會依 executable 與專案實際位置動態產生 Native Messaging m
 更完整的架構、權限與驗證說明見 [`tools/cookie-bridge/README.md`](tools/cookie-bridge/README.md)。
 
 ## Cookie 與 Credential 安全
+
+下載器自動匯出的暫存檔會在最後使用結束後移除。異常中斷時請先到「工具與維護 → Cookie Bridge 管理 → 檢查安全收尾」，只在允許時執行安全復原。不要手動清空認證目錄。舊版固定檔、獨立 CLI 輸出及自備 Cookie 均保留。這項清理不保證實體資料不可復原。升級時請同步更新下載器和 Native Host。
 
 `data/auth/youtube.cookies.txt` 等 Cookie 檔具有帳號登入權限，等同敏感憑證：
 

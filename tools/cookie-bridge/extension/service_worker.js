@@ -41,6 +41,35 @@ async function collectAllowedCookies() {
   return [...unique.values()];
 }
 
+// The notification port never handles authentication messages. A short
+// exchange on a different port still needs the Host's one-time claim.
+let watcher = null;
+
+function watchForRequest() {
+  if (watcher) return;
+  let port;
+  try { port = chrome.runtime.connectNative(HOST_NAME); } catch (_) { return; }
+  watcher = port;
+  let ready = false;
+  const close = () => {
+    if (watcher !== port) return;
+    watcher = null;
+    clearTimeout(timer);
+    try { port.disconnect(); } catch (_) { }
+  };
+  const timer = setTimeout(close, 16 * 60 * 1000);
+  port.onDisconnect.addListener(() => { void chrome.runtime.lastError; close(); });
+  port.onMessage.addListener(message => {
+    if (watcher !== port) return;
+    if (!ready && message?.type === "watching") { ready = true; return; }
+    const wake = ready && message?.type === "wake";
+    close();
+    // A concurrent Alarm might have observed no request just before publication.
+    if (wake) void Promise.resolve(activeExport).then(() => pollNativeHost());
+  });
+  try { port.postMessage({ type: "watch", version: 1 }); } catch (_) { close(); }
+}
+
 async function pollNativeHost() {
   if (activeExport) return activeExport;
   activeExport = new Promise((resolve) => {
@@ -59,6 +88,7 @@ async function pollNativeHost() {
     try {
       port = chrome.runtime.connectNative(HOST_NAME);
       port.onMessage.addListener(async (message) => {
+        if (finished) return;
         if (message?.type === "diagnostic_request") {
           if (exchange || !/^[a-f0-9]{64}$/.test(message.nonce || "")) {
             finish({ ok: false, status: "diagnostic request rejected" });
@@ -73,6 +103,7 @@ async function pollNativeHost() {
           return;
         }
         if (message?.type === "no_request") {
+          if (!exchange && message.notifyVersion === 1) watchForRequest();
           finish({ ok: true, status: "no export requested" });
           return;
         }
@@ -95,14 +126,16 @@ async function pollNativeHost() {
           return;
         }
         if (message?.type === "result") {
+          if (exchange === "export" && message.success && message.notifyVersion === 1) watchForRequest();
           finish({ ok: Boolean(message.success), status: message.success ? "export complete" : "native host rejected export" });
         }
       });
       port.onDisconnect.addListener(() => {
+        void chrome.runtime.lastError;
         if (!finished) finish({ ok: false, status: "native host disconnected" });
       });
       // Legacy hosts ignore the additional capability and keep their export flow.
-      port.postMessage({ type: "hello", version: 1, diagnosticVersion: 1 });
+      port.postMessage({ type: "hello", version: 1, diagnosticVersion: 1, notifyVersion: 1 });
     } catch (_) {
       finish({ ok: false, status: "native host unavailable" });
     }

@@ -11,7 +11,7 @@ $source=$source -replace '(?m)\[System.Windows.Forms.MessageBox\]::Show\([^\r\n]
 $source=$source.Replace('[System.Windows.Forms.DialogResult]::Yes',"'Yes'")
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$null)
 foreach ($d in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Get-TrackedPlaylistSnapshot','Add-TrackedPlaylist','Start-TrackedPlaylistBatch','Start-SavedTrackerBackfill','Invoke-TrackedPlaylistCheck','Enter-CookieBridgeDownloadLease'},$true)) {
+    $n.Name -in 'Get-TrackedPlaylistSnapshot','Add-TrackedPlaylist','Start-TrackedPlaylistBatch','Start-SavedTrackerBackfill','Invoke-TrackedPlaylistCheck','Enter-CookieBridgeDownloadLease','Close-BridgeDownloadLease'},$true)) {
     . ([scriptblock]::Create($d.Extent.Text))
 }
 $eventNode=$ast.Find({param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and

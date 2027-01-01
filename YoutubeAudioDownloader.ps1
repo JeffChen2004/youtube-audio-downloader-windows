@@ -239,6 +239,37 @@ using System.Runtime.InteropServices;
 
 namespace YtAudioDownloader {
     public static class DownloadProcessController {
+        [DllImport("iphlpapi.dll")]
+        static extern uint GetExtendedTcpTable([Out] byte[] table, ref int size,
+            bool sort, int family, int tableClass, uint reserved);
+
+        // AF_INET, TCP_TABLE_OWNER_PID_LISTENER. Only a unique loopback bind
+        // is eligible. A wildcard, ambiguity or unavailable table fails closed.
+        public static int LoopbackOwner(int port) {
+            int size = 4096;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                byte[] table = new byte[size];
+                uint error = GetExtendedTcpTable(table, ref size, false, 2, 3, 0);
+                if (error == 122) continue; // ERROR_INSUFFICIENT_BUFFER
+                if (error != 0 || size < 4) return -1;
+                int count = BitConverter.ToInt32(table, 0), owner = 0;
+                // MIB_TCPROW_OWNER_PID contains six DWORDs; port is network order.
+                if (count < 0 || count > (size - 4) / 24) return -1;
+                for (int i = 0; i < count; i++) {
+                    int row = 4 + 24 * i;
+                    if (table[row + 8] * 256 + table[row + 9] != port) continue;
+                    uint addr = BitConverter.ToUInt32(table, row + 4);
+                    if (addr == 0) return -1;
+                    if (addr != 0x0100007f) continue;
+                    if (owner != 0) return -1;
+                    owner = BitConverter.ToInt32(table, row + 20);
+                    if (owner <= 0) return -1;
+                }
+                return owner;
+            }
+            return -1;
+        }
+
         const uint TH32CS_SNAPPROCESS = 0x00000002;
         const uint PROCESS_TERMINATE = 0x0001;
         const uint PROCESS_SUSPEND_RESUME = 0x0800;
@@ -608,17 +639,28 @@ function Invoke-CapturedProcess([string]$FileName, [string[]]$Arguments, [string
     if ($managedBridge) {
         if (!$bridgeLease.CanWrite -or !$bridgeLease.BridgeOwner) { throw 'Cookie Bridge 缺少使用鎖。' }
         $psi.EnvironmentVariables['YAD_BRIDGE_OWNER'] = $bridgeLease.BridgeOwner
+        if ($bridgeLease.Credential) { $psi.EnvironmentVariables['YAD_BRIDGE_FILE'] = $bridgeLease.Credential.CredentialTag }
     }
     $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
-    $psi.Arguments = (($Arguments | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' ')
+    $commandArgs = $Arguments.Clone()
+    if ($managedBridge -and $bridgeLease.Credential) { $commandArgs[0] += '-session' }
+    $psi.Arguments = (($commandArgs | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' ')
     $process = [YtAudioDownloader.LoggedProcess]::new()
     # Bridge callers own the outer use pin. Retain an independent abandoned-use
     # marker if a captured child cannot be accounted for.
     $pinnedBridge = $bridgeLease -and ($managedBridge -or $FileName -ieq $YtDlp)
     $lease = if ($YtDlpUsePath -and !$pinnedBridge) { Enter-YtDlpUse $YtDlpUsePath }
     $finished = $false
+    $exportSignal = $null
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     try {
+        if ($managedBridge -and $Arguments[0] -eq 'export' -and ($Script:GuiDownloadWorker -or $bridgeLease.Credential)) {
+            $id = [guid]::NewGuid().ToString('N')
+            $exportSignal = [Threading.EventWaitHandle]::new($false,'ManualReset',"Local\YAD.Export.$id")
+            $psi.EnvironmentVariables['YAD_EXPORT_CONTROL'] = $id
+            if ($Script:GuiDownloadWorker.ExportControl) { $Script:GuiDownloadWorker.ExportControl.Signal = $exportSignal }
+            Assert-DownloadNotCancelled
+        }
         $process.Start($psi)
         while (-not $process.Process.HasExited) {
             if ($pinnedBridge -and $deadline.Elapsed.TotalSeconds -gt 150) {
@@ -628,6 +670,7 @@ function Invoke-CapturedProcess([string]$FileName, [string[]]$Arguments, [string
                 }
                 throw 'Bridge 工作逾時。'
             }
+            if ($exportSignal -and $Script:GuiDownloadWorker.Stop.IsSet) { [void]$exportSignal.Set() }
             # Bridge export/validation owns its own deadlines and validation child/lease.
             if ($Script:GuiDownloadWorker -and $Script:GuiDownloadWorker.Stop.IsSet -and $FileName -ine $CookieBridgeExe) {
                 [YtAudioDownloader.DownloadProcessController]::TerminateTree($process.Process.Id)
@@ -643,10 +686,15 @@ function Invoke-CapturedProcess([string]$FileName, [string[]]$Arguments, [string
         Assert-DownloadNotCancelled
         return [pscustomobject]@{ ExitCode = $process.Process.ExitCode; CommandLine = $psi.Arguments; Stdout = @($stdout); Stderr = @($stderr) }
     } finally {
+        if ($exportSignal) {
+            if ($Script:GuiDownloadWorker.ExportControl) { $Script:GuiDownloadWorker.ExportControl.Signal = $null }
+            $exportSignal.Dispose()
+        }
         if ($pinnedBridge -and $process.Started -and (!$finished -or
             ($managedBridge -and $Arguments[0] -eq 'validate' -and $process.Process.ExitCode -notin 0,3,4 -and
                 !($process.Process.ExitCode -eq 6 -and $stdout -ccontains 'yt-dlp process exit confirmed')))) {
-            [IO.File]::WriteAllText($bridgeLease.Name+'.pending','child exit unknown')
+            if ($bridgeLease.Credential) { $bridgeLease.Credential.MediaActive=$true }
+            else { [IO.File]::WriteAllText($bridgeLease.Name+'.pending','child exit unknown') }
             if ($YtDlpUsePath) { [void](New-YtDlpUseMarker (Get-YtDlpManagementRoot $YtDlpUsePath)) }
             throw 'Bridge 子程序結束狀態不明，已保留保護標記。'
         }
@@ -665,10 +713,23 @@ function Protect-PoTokenLogLine([string]$Line) {
 }
 
 function Test-PoTokenProviderPing([string]$BaseUrl = 'http://127.0.0.1:4416') {
+    $local = $BaseUrl -ceq 'http://127.0.0.1:4416'
+    if ($local) {
+        $owner = [YtAudioDownloader.DownloadProcessController]::LoopbackOwner(4416)
+        if ($owner -eq 0) { return $false }
+        $child = $Script:PoTokenProviderProcess.Process
+        if (!$child -or $child.HasExited -or $child.Id -ne $owner) {
+            throw '下載服務連接埠已有其他程序使用或無法確認所有權，已停止。'
+        }
+    }
     try {
-        $response = Invoke-WebRequest -UseBasicParsing -Method Get -Uri ($BaseUrl.TrimEnd('/') + '/ping') -TimeoutSec 3
-        return $response.StatusCode -ge 200 -and $response.StatusCode -lt 300
+        $response = Invoke-WebRequest -UseBasicParsing -Method Get -Uri ($BaseUrl.TrimEnd('/') + '/ping') -TimeoutSec 3 -MaximumRedirection 0 -ErrorAction Stop
+        if ($response.StatusCode -lt 200 -or $response.StatusCode -ge 300) { return $false }
     } catch { return $false }
+    if ($local -and ($child.HasExited -or [YtAudioDownloader.DownloadProcessController]::LoopbackOwner(4416) -ne $owner)) {
+        throw '下載服務程序已變更，已停止。'
+    }
+    return $true
 }
 
 function Drain-PoTokenProviderOutput {
@@ -710,24 +771,96 @@ function Stop-PoTokenProvider {
 }
 
 function Ensure-PoTokenProviderRetryPatch([string]$PluginZip) {
-    $runtimeRoot = Join-Path $PoTokenRoot 'plugin-runtime'
-    # yt-dlp treats --plugin-dirs as a collection of plugin bundles.
-    $bundle = Join-Path $runtimeRoot 'bgutil'
-    New-Item -ItemType Directory -Force -Path $bundle | Out-Null
-    Expand-Archive -LiteralPath $PluginZip -DestinationPath $bundle -Force
-    $sourcePath = Join-Path $bundle 'yt_dlp_plugins\extractor\getpot_bgutil_http.py'
-    if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
-        throw '解壓後找不到 bgutil HTTP provider plugin。'
+    # Each generation is private until its receipt is published. Do not replace
+    # a tree that another yt-dlp process may still be importing.
+    [void][IO.Directory]::CreateDirectory($PoTokenRoot)
+    $receipt = Join-Path $PoTokenRoot 'plugin-cache-v2.txt'
+    foreach ($path in $PoTokenRoot,$PluginZip) {
+        if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Provider 外掛快取或來源不可使用連結。'
+        }
     }
-    $source = Get-Content -LiteralPath $sourcePath -Raw
-    if (-not $source.Contains('def _request_webpage_with_retry(')) {
-        $anchor = '    def is_available(self):'
-        if (-not $source.Contains($anchor)) { throw 'bgutil HTTP plugin 版本無法套用有限次數 retry patch。' }
-        # Both calls in this provider target its configured localhost HTTP
-        # server. HTTP responses and parsing errors keep their original
-        # handling; only networking TransportError receives one delayed retry.
-        $source = $source.Replace('self._request_webpage(', 'self._request_webpage_with_retry(')
-        $retryMethod = @'
+    # Keep the managed ZIP stable through lookup, extraction and publication.
+    $archiveLock = [IO.File]::OpenRead($PluginZip)
+    try {
+        # The GUI worker may not have the Utility module's Get-FileHash command.
+        # Keep the receipt format identical for existing installations.
+        $hashStream = {
+            param([IO.Stream]$Stream)
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { [BitConverter]::ToString($sha.ComputeHash($Stream)).Replace('-','') }
+            finally { $sha.Dispose() }
+        }
+        $zipHash = & $hashStream $archiveLock
+        $treeHash = {
+            param($Root)
+            $pending = [Collections.Generic.Stack[string]]::new()
+            $pending.Push($Root)
+            $rows = [Collections.Generic.List[string]]::new()
+            while ($pending.Count) {
+                $dir = $pending.Pop()
+                if ([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) { throw 'Invalid plugin directory' }
+                foreach ($item in Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) {
+                    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Invalid plugin link' }
+                    if ($item.PSIsContainer) {
+                        $rows.Add($item.FullName.Substring($Root.Length) + ':dir')
+                        $pending.Push($item.FullName)
+                        continue
+                    }
+                    $inputFile = [IO.File]::OpenRead($item.FullName)
+                    try { $rows.Add($item.FullName.Substring($Root.Length) + ':' + (& $hashStream $inputFile)) }
+                    finally { $inputFile.Dispose() }
+                }
+            }
+            $rows.Sort([StringComparer]::Ordinal)
+            $digest = [Security.Cryptography.SHA256]::Create()
+            try { [BitConverter]::ToString($digest.ComputeHash([Text.Encoding]::UTF8.GetBytes(($rows -join "|")))).Replace('-','') }
+            finally { $digest.Dispose() }
+        }
+        if ([IO.File]::Exists($receipt)) {
+            if ([IO.File]::GetAttributes($receipt) -band [IO.FileAttributes]::ReparsePoint) { throw 'Provider 外掛快取紀錄不可使用連結。' }
+            try {
+                $record = [IO.File]::ReadAllText($receipt)
+                if ($record -cmatch '^([a-f0-9]{32}) ([A-F0-9]{64}) ([A-F0-9]{64})\z' -and $Matches[2] -ceq $zipHash) {
+                    $generation = Join-Path $PoTokenRoot $Matches[1]
+                    $expected = $Matches[3]
+                    if ((& $treeHash $generation) -ceq $expected) {
+                        return (Join-Path $generation 'plugin-runtime')
+                    }
+                }
+            } catch { # Unreadable/incomplete cache: rebuild from the managed ZIP.
+            }
+        }
+        # Reject broken downloads before allocating a generation directory.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($PluginZip)
+        try {
+            if (@($archive.Entries | Where-Object { $_.FullName.Replace('\','/') -ceq 'yt_dlp_plugins/extractor/getpot_bgutil_http.py' }).Count -ne 1) {
+                throw 'Provider 外掛封裝缺少 HTTP 模組。'
+            }
+        } finally { $archive.Dispose() }
+        $id = [Guid]::NewGuid().ToString('N')
+        $generation = Join-Path $PoTokenRoot $id
+        $runtimeRoot = Join-Path $generation 'plugin-runtime'
+        # yt-dlp treats --plugin-dirs as a collection of plugin bundles.
+        $bundle = Join-Path $runtimeRoot 'bgutil'
+        New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+        # Use the same framework ZIP implementation as the check above. A PS7
+        # Archive module inherited by Windows PowerShell may require newer overloads.
+        [IO.Compression.ZipFile]::ExtractToDirectory($PluginZip, $bundle)
+        $sourcePath = Join-Path $bundle 'yt_dlp_plugins\extractor\getpot_bgutil_http.py'
+        if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+            throw '解壓後找不到 bgutil HTTP provider plugin。'
+        }
+        $source = Get-Content -LiteralPath $sourcePath -Raw
+        if (-not $source.Contains('def _request_webpage_with_retry(')) {
+            $anchor = '    def is_available(self):'
+            if (-not $source.Contains($anchor)) { throw 'bgutil HTTP plugin 版本無法套用有限次數 retry patch。' }
+            # Both calls in this provider target its configured localhost HTTP
+            # server. HTTP responses and parsing errors keep their original
+            # handling; only networking TransportError receives one delayed retry.
+            $source = $source.Replace('self._request_webpage(', 'self._request_webpage_with_retry(')
+            $retryMethod = @'
     def _request_webpage_with_retry(self, request, **kwargs):
         for attempt in range(2):
             try:
@@ -746,10 +879,19 @@ function Ensure-PoTokenProviderRetryPatch([string]$PluginZip) {
                 time.sleep(2)
 
 '@
-        $source = $source.Replace($anchor, $retryMethod + $anchor)
-        [System.IO.File]::WriteAllText($sourcePath, $source, [System.Text.UTF8Encoding]::new($false))
-    }
-    return $runtimeRoot
+            $source = $source.Replace($anchor, $retryMethod + $anchor)
+            [System.IO.File]::WriteAllText($sourcePath, $source, [System.Text.UTF8Encoding]::new($false))
+        }
+        $signature = & $treeHash $generation
+        $temp = "$receipt.$id"
+        [IO.File]::WriteAllText($temp, "$id $zipHash $signature")
+        try { [IO.File]::Move($temp, $receipt) }
+        catch [IO.IOException] {
+            if (![IO.File]::Exists($receipt)) { throw }
+            [IO.File]::Replace($temp, $receipt, [NullString]::Value)
+        }
+        return $runtimeRoot
+    } finally { $archiveLock.Dispose() }
 }
 
 
@@ -757,8 +899,12 @@ function Ensure-PoTokenProvider {
     $setupLines = [System.Collections.Generic.List[string]]::new()
     $Script:LastPoTokenSetupLines = @()
     $Script:LastProviderNotice = $null
+    $stageClock = if ($Script:GuiDownloadWorker) { [Diagnostics.Stopwatch]::StartNew() }
     try {
         New-Item -ItemType Directory -Force -Path $PoTokenRoot, $PoTokenPluginRoot | Out-Null
+        foreach ($dir in $PoTokenRoot,$PoTokenPluginRoot) {
+            if ([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) { throw 'Provider 目錄不可使用連結。' }
+        }
         $serverRoot = Join-Path $PoTokenProviderRoot 'server'
         if (-not (Test-Path -LiteralPath (Join-Path $serverRoot 'src\main.ts') -PathType Leaf)) {
             $git = Get-Command git -ErrorAction SilentlyContinue
@@ -776,7 +922,9 @@ function Ensure-PoTokenProvider {
             $setupLines.Add('Plugin ZIP downloaded from the provider latest release.')
         }
         Assert-DownloadNotCancelled
+        if ($stageClock) { Write-DownloadTiming 'ProviderAssets' $stageClock; $stageClock.Restart() }
         $runtimePluginRoot = Ensure-PoTokenProviderRetryPatch $PoTokenPluginZip
+        if ($stageClock) { Write-DownloadTiming 'ProviderPlugin' $stageClock; $stageClock.Restart() }
         Assert-DownloadNotCancelled
         $nodeModules = Join-Path $serverRoot 'node_modules'
         if (-not (Test-Path -LiteralPath $nodeModules -PathType Container)) {
@@ -787,11 +935,16 @@ function Ensure-PoTokenProvider {
             foreach ($line in $denoInstall.Stderr) { $setupLines.Add("[deno stderr] $(Protect-PoTokenLogLine $line)") }
             if ($denoInstall.ExitCode -ne 0) { throw "bgutil Deno provider 安裝失敗（exit code $($denoInstall.ExitCode)）。" }
         }
+        if ($stageClock) { Write-DownloadTiming 'ProviderDependencies' $stageClock; $stageClock.Restart() }
         if ($Script:PoTokenProviderProcess -and $Script:PoTokenProviderProcess.Process.HasExited) {
             $Script:PoTokenProviderProcess = $null
         }
         $providerBaseUrl = 'http://127.0.0.1:4416'
         $serverReady = Test-PoTokenProviderPing $providerBaseUrl
+        if ($stageClock) { Write-DownloadTiming 'ProviderPreflight' $stageClock; $stageClock.Restart() }
+        if ($serverReady -and $resumeJob.Attempt) {
+            throw '重新認證後偵測到既有下載服務，無法確認隔離，已停止接續。'
+        }
         if (-not $serverReady) {
             Set-DownloadPhase '啟動下載服務'
             Write-Log '[PO Token] 正在啟動 localhost bgutil HTTP provider…'
@@ -804,6 +957,7 @@ function Ensure-PoTokenProvider {
             $setupLines.Add("Provider working directory: $nodeModules")
             $setupLines.Add("Provider arguments: $($psi.Arguments)")
             $providerProcess = [YtAudioDownloader.LoggedProcess]::new(); $providerProcess.Start($psi); $Script:PoTokenProviderProcess = $providerProcess
+            if ($stageClock) { Write-DownloadTiming 'ProviderSpawn' $stageClock; $stageClock.Restart() }
             $startupWatch = [System.Diagnostics.Stopwatch]::StartNew()
             $nextUpdate = 10
             $deadline = (Get-Date).AddSeconds(120)
@@ -818,6 +972,7 @@ function Ensure-PoTokenProvider {
                     $nextUpdate += 10
                 }
             }
+            if ($stageClock) { Write-DownloadTiming 'ProviderReadyWait' $stageClock; $stageClock.Restart() }
             $line = $null
             while ($providerProcess.Lines.TryDequeue([ref]$line)) { $setupLines.Add("[provider] $(Protect-PoTokenLogLine $line)") }
             if (-not $serverReady) {
@@ -836,6 +991,7 @@ function Ensure-PoTokenProvider {
         if (-not (Test-PoTokenProviderPing $providerBaseUrl)) {
             throw 'bgutil HTTP provider 的 /ping 健康檢查失敗。'
         }
+        if ($stageClock) { Write-DownloadTiming 'ProviderReadyCheck' $stageClock; $stageClock.Restart() }
         if ($Script:PoTokenProviderProcess) {
             $Script:PoTokenProviderProcess.CaptureSplitStreams = $false
             $discard = $null
@@ -934,22 +1090,70 @@ function Get-NetscapeCookieCount([string]$Path) {
     return $count
 }
 
+function Close-BridgeDownloadLease($Lease,[switch]$RequireClean) {
+    if (!$Lease) { return }
+    $owner = $Lease.Credential
+    try {
+        if (!$owner) { return }
+        $reservation=$owner.Reservation
+        if (!$reservation) {
+            # The drain reader has taken over the reservation, or arming failed before export.
+            if (!$owner.MediaActive) { $owner.RemoveCredential() }
+            return
+        }
+        if (!$owner.MediaActive) {
+            try {
+                $owner.RemoveCredential()
+                $reservation.CompleteClean()
+                return
+            } catch {
+                Write-Log '[Bridge] Credential=CleanupBlocked'
+                $reservation.BindTool($YtDlp)
+                $reservation.DeferCredential($owner,$YtDlp)
+                $reservation.Seal()
+            }
+        }
+        throw 'CredentialPending'
+    } catch {
+        Write-Log '[Bridge] 無法確認暫存認證檔已安全移除，請至 Cookie Bridge 管理檢查。'
+        if ($RequireClean) { throw 'CredentialPending' }
+    } finally {
+        if ($owner) {
+            if ($owner.Reservation) { $owner.Reservation.Dispose() }
+            $owner.Dispose()
+            $Lease.Credential=$null
+        }
+        $Lease.Dispose()
+    }
+}
+
 function Invoke-CookieBridgeExport {
     if (!$bridgeLease.CanWrite) { throw 'Cookie Bridge 缺少使用鎖。' }
     # This function deliberately has no GUI dependency so a future scheduled
     # PlaylistMonitor can call the same export contract.
-    # Fail closed even when the executable itself is missing: a previous
-    # job's cookie file must never be mistaken for a fresh export.
-    if (Test-Path -LiteralPath $CookieBridgeCookieFile) { Remove-Item -LiteralPath $CookieBridgeCookieFile -Force }
+    if ($bridgeLease.Credential) { throw '本次使用鎖已取得認證檔。' }
+    Initialize-DrainReceipt
+    try {
+        $owner=[YtAudioDownloader.DrainReceipt]::NewCredential($AppRoot)
+        $bridgeLease | Add-Member NoteProperty Credential $owner
+        $owner.Arm($bridgeLease)
+        $CookieBridgeCookieFile=$owner.CredentialPath
+    } catch { throw '無法建立受保護的暫存認證檔。' }
     if (-not (Test-Path -LiteralPath $CookieBridgeExe -PathType Leaf)) {
         return [pscustomobject]@{ Success = $false; CookiePath = $CookieBridgeCookieFile; CookieCount = 0; Error = "Cookie Bridge 尚未建置：$CookieBridgeExe" }
     }
     try {
         $result = Invoke-CapturedProcess $CookieBridgeExe @('export', '--timeout', '120')
+        if ($Script:GuiDownloadWorker) {
+            foreach ($line in $result.Stdout) {
+                if ($line -cmatch '^BridgeWait(Signalled|Polling) ms=([0-9]{1,6})\z') {
+                    Write-Log "[Timing] BridgeWait$($Matches[1]) ms=$($Matches[2])"
+                    break
+                }
+            }
+        }
         if ($result.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $CookieBridgeCookieFile -PathType Leaf)) {
-            # The bridge already removes stale output before export.  Keep the
-            # downloader fail-closed even if an unexpected bridge version does not.
-            if (Test-Path -LiteralPath $CookieBridgeCookieFile) { Remove-Item -LiteralPath $CookieBridgeCookieFile -Force }
+            # The outer download lease owns cleanup on every failure path.
             $message = if ($result.Stderr -ccontains 'Cookie export failed: timed out waiting for Chrome extension') {
                 if ($resumeJob.Attempt) { $resumeJob.Reason='ReauthenticationTimeout' }
                 '等候擴充功能回應逾時。請確認 Chrome 已開啟，並到工具與維護檢查 Bridge 連線與註冊位置。'
@@ -960,15 +1164,11 @@ function Invoke-CookieBridgeExport {
         }
         $count = Get-NetscapeCookieCount $CookieBridgeCookieFile
         if ($count -le 0) {
-            Remove-Item -LiteralPath $CookieBridgeCookieFile -Force
             return [pscustomobject]@{ Success = $false; CookiePath = $CookieBridgeCookieFile; CookieCount = 0; Error = '匯出檔沒有可用 Cookie。' }
         }
         return [pscustomobject]@{ Success = $true; CookiePath = (Resolve-Path -LiteralPath $CookieBridgeCookieFile).Path; CookieCount = $count; Error = '' }
-    } catch {
-        if ($bridgeLease -and [IO.File]::Exists($bridgeLease.Name+'.pending')) { throw }
-        if (Test-Path -LiteralPath $CookieBridgeCookieFile) { Remove-Item -LiteralPath $CookieBridgeCookieFile -Force }
-        throw
-    }
+    } catch [OperationCanceledException] { throw }
+    catch { throw 'Cookie Bridge 匯出未完成，請檢查本機連線及安全收尾狀態。' }
 }
 
 function Test-CookieBridgeAuthentication([string]$Url, [bool]$RequirePremium) {
@@ -1200,7 +1400,7 @@ function Get-AudioFormatProbe([string]$Url) {
         $Script:FormatProbeCache = $probe
         return $probe
     } finally {
-        if ($bridgeLease) { $bridgeLease.Dispose() }
+        if ($bridgeLease) { Close-BridgeDownloadLease $bridgeLease }
         Exit-YtDlpUse $lease
     }
 }
@@ -1471,7 +1671,7 @@ function Add-TrackedPlaylist([string]$PlaylistUrl = '') {
         if ($stage) {
             try { [IO.File]::Delete($stage) } catch { Write-Log "[Tracker] 暫存檔清理失敗：$stage" }
         }
-        if ($bridgeLease) { $bridgeLease.Dispose() }
+        if ($bridgeLease) { Close-BridgeDownloadLease $bridgeLease }
         if ($initializationUse) { Exit-YtDlpUse $initializationUse }
         if ($trackerLease) { $trackerLease.Dispose() }
         $trackAddButton.Enabled = $true
@@ -2369,7 +2569,11 @@ function Drain-DownloadProcessOutput($Context) {
 
 function Start-ProviderHealthPing($Context, [bool]$IsRetry) {
     try {
+        if ($Script:PoTokenProviderProcess -and [YtAudioDownloader.DownloadProcessController]::LoopbackOwner(4416) -ne $Script:PoTokenProviderProcess.Process.Id) {
+            throw 'Provider ownership changed'
+        }
         $request = [System.Net.HttpWebRequest]::Create($Context.ProviderSession.BaseUrl.TrimEnd('/') + '/ping')
+        $request.AllowAutoRedirect = $false
         $request.Method = 'GET'
         $request.Timeout = 3000
         $request.ReadWriteTimeout = 3000
@@ -2568,7 +2772,7 @@ function Close-RecoveryResources($Job,$UseLease,$Provider,$Bridge) {
         else { Exit-YtDlpUse $UseLease }
     } } catch { $failed=$true }
     try { if ($Provider) { Stop-PoTokenProvider } } catch { $failed=$true }
-    try { if ($Bridge) { $Bridge.Dispose() } } catch { $failed=$true }
+    try { if ($Bridge) { Close-BridgeDownloadLease $Bridge -RequireClean } } catch { $failed=$true }
     $Job.Released=!($failed -or $Job.ProviderStopFailed)
     if (!$Job.Released) { Write-Log '[Recovery] StopReason=ResourceCleanupFailed' }
 }
@@ -2587,6 +2791,13 @@ function Complete-DownloadSession($Context) {
         $stats.TreeExited=$exited -and [YtAudioDownloader.DownloadProcessController]::DrainJob($Script:DownloadJobHandle)
         $joined=$stats.TreeExited -and $reader.JoinStreams(3000)
     }
+    if ($Context.BridgeLease.Credential) {
+        $treeSafe = if ($resumeJob) { $stats.TreeExited } else {
+            $Script:ActiveProcess.HasExited -and [YtAudioDownloader.DownloadProcessController]::DrainJob($Script:DownloadJobHandle)
+        }
+        $Context.BridgeLease.Credential.MediaActive = !$treeSafe
+        if (!$treeSafe -and $Context.VideoBatch) { $Context.VideoBatch.Fatal=$true }
+    }
     Close-DownloadJob
     if (!$resumeJob -and $Context.LoggedProcess -and $Script:ActiveProcess.HasExited) { $Script:ActiveProcess.WaitForExit() }
     Drain-DownloadProcessOutput $Context
@@ -2595,7 +2806,7 @@ function Complete-DownloadSession($Context) {
             !$reader.StreamFailure -and $reader.Lines.IsEmpty
         $elapsed=$drainClock.ElapsedMilliseconds
         Write-DownloadTiming 'OutputDrain' $drainClock
-        if ($stats.Drained) {
+        if ($stats.Drained -and !$Context.BridgeLease.Credential) {
             try { $Context.DrainReservation.CompleteClean() }
             catch {
                 $resumeJob.RetainUse=$true
@@ -2612,12 +2823,18 @@ function Complete-DownloadSession($Context) {
                 Initialize-DrainReceipt
                 $receipt=$Context.DrainReservation
                 $receipt.BindTool($YtDlp)
+                if ($Context.BridgeLease.Credential) {
+                    $receipt.DeferCredential($Context.BridgeLease.Credential,$YtDlp)
+                    $Context.BridgeLease.Credential.Reservation=$null
+                    $Context.BridgeLease.Credential.MediaActive=$true
+                }
             } catch {
                 # Never truncate a preexisting marker. Retain the original use
                 # marker when the independent pair could not be established.
                 # The Bridge reservation predates media launch. Never retry
                 # a failed path check with an unguarded file operation.
                 $resumeJob.RetainUse=$true
+                if ($Context.BridgeLease.Credential) { $Context.BridgeLease.Credential.MediaActive=$true }
                 Write-Log '[Recovery] Pending=Unconfirmed'
             }
             $stats.DrainOnly=(!$stats.FatalConflict -and (!$stats.JobFailureCategory -or $stats.JobFailureCategory -eq 'AuthenticationExpired'))
@@ -2700,7 +2917,7 @@ function Complete-DownloadSession($Context) {
         } else {
             if ($Context.YtDlpLease) { Exit-YtDlpUse $Context.YtDlpLease }
             if ($Context.ProviderSession) { Stop-PoTokenProvider }
-            if ($Context.BridgeLease) { $Context.BridgeLease.Dispose() }
+            if ($Context.BridgeLease) { Close-BridgeDownloadLease $Context.BridgeLease }
             if ($Script:GuiDownloadWorker -and $Context.PlaylistRequested -and !$Context.TrackerConfiguration) {
                 Publish-PlaylistReview $Script:GuiDownloadWorker.Request $Context.Statistics $null
             }
@@ -2815,6 +3032,10 @@ function Invoke-PreparedDownload {
     }
     Assert-DownloadNotCancelled
     $reservation=$null
+    if ($providerSession -and $Script:PoTokenProviderProcess -and
+        ($Script:PoTokenProviderProcess.Process.HasExited -or [YtAudioDownloader.DownloadProcessController]::LoopbackOwner(4416) -ne $Script:PoTokenProviderProcess.Process.Id)) {
+        throw '派送前無法確認下載服務程序，已停止。'
+    }
     $itemClock = if ($Script:GuiDownloadWorker) { [Diagnostics.Stopwatch]::StartNew() }
     try {
         $Script:LogProgressBucket = $null
@@ -2822,11 +3043,17 @@ function Invoke-PreparedDownload {
         if ($resumeJob) {
             try {
                 Initialize-DrainReceipt
-                $reservation=[YtAudioDownloader.DrainReceipt]::Reserve()
+                $reservation=if ($bridgeLease.Credential) { $bridgeLease.Credential.Reservation }
+                    else { [YtAudioDownloader.DrainReceipt]::Reserve() }
+                if (!$reservation) { throw 'Reservation unavailable' }
             } catch {
                 Write-Log '[Recovery] Pending=ReservationFailed'
                 throw '無法建立下載安全保護，未啟動媒體程序。'
             }
+        }
+        # A managed credential must cover the complete child tree, including batch items.
+        if ($bridgeLease.Credential) { $bridgeLease.Credential.MediaActive=$true }
+        if ($resumeJob -or $bridgeLease.Credential) {
             $loggedProcess.StartInJob($psi,$Script:DownloadJobHandle)
         }
         else {
@@ -2991,7 +3218,8 @@ function Get-ResumeMap($Job,$Authentication) {
             [YtAudioDownloader.DownloadProcessController]::CloseJob($handle)
             Write-DownloadTiming $(if($Job.Attempt){'ResumeSnapshot'}else{'InitialSnapshot'}) $clock
             if ($child.Started -and !$safe) {
-                [IO.File]::WriteAllText($bridgeLease.Name+'.pending','snapshot exit unknown')
+                if ($bridgeLease.Credential) { $bridgeLease.Credential.MediaActive=$true }
+                else { [IO.File]::WriteAllText($bridgeLease.Name+'.pending','snapshot exit unknown') }
                 [void](New-YtDlpUseMarker (Get-YtDlpManagementRoot $YtDlp))
                 throw '清單核對程序退出狀態不明，已停止。'
             }
@@ -3337,6 +3565,7 @@ function Invoke-RecoverablePlaylist($Request) {
     }
     $final=$previous
     $recovered=0
+    $fullResumeCompleted=$false
     if (!$Request.ManualSelection -and ($previous.TrustedExpiry -or $previous.JobFailureCategory -eq 'AuthenticationExpired')) {
         $decision=Get-ReauthenticationDecision $Request $resumeJob $previous $Script:GuiDownloadWorker
         Write-RecoveryDecision $decision $previous
@@ -3356,10 +3585,15 @@ function Invoke-RecoverablePlaylist($Request) {
                 $next=$resumeJob.Next
                 $tail=@{First=$next;Last=$resumeJob.Map.Last;Total=$resumeJob.Map.Total;Ids=@($resumeJob.Map.Ids|Select-Object -Skip ($next-$resumeJob.Map.First))}
                 $knownTail=Get-ResumePosition $tail $final
+                # Capture the retry outcome before the in-place merge adds earlier failures.
+                $retryProjection=Get-DownloadJobProjection $final $Script:GuiDownloadWorker.Stop.IsSet $resumeJob.Failed
                 $tailComplete=$resumeJob.Isolated -and !$resumeJob.Failed -and $final.PlaylistFinished -and
                     !$final.JobFailureCategory -and !$final.InconsistentTotal -and !$final.OtherVideoError -and
                     $final.Success.Count -eq $tail.Ids.Count -and $final.Items.Count -eq $tail.Ids.Count
                 Merge-ResumeResults $resumeJob.Map $previous $final $next
+                $fullResumeCompleted=!$resumeJob.Isolated -and $retryProjection.status -eq 'completed' -and
+                    !$final.JobFailureCategory -and !$final.InconsistentTotal -and !$final.OtherVideoError -and
+                    !$final.Unknown.Count -and !$final.Cancelled.Count
                 $recovered=$final.Success.Count-$previous.Success.Count
                 if ($tailComplete -and !$final.JobFailureCategory -and !$final.InconsistentTotal -and
                     !$Script:GuiDownloadWorker.Stop.IsSet -and $recovered -eq $tail.Ids.Count) {
@@ -3413,7 +3647,7 @@ function Invoke-RecoverablePlaylist($Request) {
             elseif ($final.JobFailureCategory -eq 'AuthenticationExpired') {'RetryLimitReached'}
             elseif ($final.GuardFailure) {$final.GuardFailure}
             elseif ($resumeJob.PartialCompleted) {'PartialResumeCompleted'}
-            elseif ($projection.status -eq 'completed') {'ResumeCompleted'}
+            elseif ($fullResumeCompleted) {'ResumeCompleted'}
             else {'ResumeAttemptFailed'}
         $outcome=if (!$resumeJob.Started) {'未執行'}
             elseif ($cancel) {'已取消'}
@@ -3600,9 +3834,11 @@ function Start-Download {
             $providerClock = if ($jobClock) { [Diagnostics.Stopwatch]::StartNew() }
             try {
                 $providerSession = Ensure-PoTokenProvider
+                $confirmClock = if ($jobClock) { [Diagnostics.Stopwatch]::StartNew() }
                 if (-not (Test-PoTokenProviderPing $providerSession.BaseUrl)) {
                     throw 'PO Token provider 未通過 /ping 健康檢查；不會以 Auto client 繼續。'
                 }
+                if ($confirmClock) { Write-DownloadTiming 'ProviderConfirm' $confirmClock }
             } catch {
                 if ($Script:GuiDownloadWorker -and $Script:GuiDownloadWorker.Stop.IsSet) { throw }
                 throw "下載服務準備失敗，請檢查 Deno、Provider 與本機連線。$($_.Exception.Message)"
@@ -3691,7 +3927,7 @@ function Start-Download {
                 $itemStatistics.RequestedKey = "video:$videoId"
                 Invoke-PreparedDownload -Arguments $itemArguments -downloadStatistics $itemStatistics `
                     -preserveSource $preserveSource -providerSession $providerSession -authentication $authentication `
-                    -VideoBatch $videoBatch -VideoKey "video:$videoId"
+                    -bridgeLease $bridgeLease -VideoBatch $videoBatch -VideoKey "video:$videoId"
             }
             Write-VideoBatchResult $videoBatch $(if ($Script:GuiDownloadWorker.Stop.IsSet) {'cancelled'} elseif ($videoBatch.Fatal -or $downloadStatistics.OtherVideoError -or $downloadStatistics.Failed.Count -or $downloadStatistics.Unknown.Count) {'failed'} else {'completed'})
         } else {
@@ -3772,7 +4008,7 @@ function Start-Download {
         } else {
             if ($ytDlpLease) { Exit-YtDlpUse $ytDlpLease; $ytDlpLease = $null }
             if ($providerSession) { Stop-PoTokenProvider }
-            if ($bridgeLease) { $bridgeLease.Dispose(); $bridgeLease = $null }
+            if ($bridgeLease) { Close-BridgeDownloadLease $bridgeLease; $bridgeLease = $null }
         }
         $Script:ActiveProcess = $null
         $Script:SuspendedDownloadPids = @()
@@ -3801,7 +4037,7 @@ function Start-Download {
     } finally {
         $cleanupClock = if ($videoBatch -and $jobClock) { [Diagnostics.Stopwatch]::StartNew() }
         if ($videoBatch -and $providerSession) { Stop-PoTokenProvider }
-        if ($bridgeLease -and $Script:DownloadContext.BridgeLease -ne $bridgeLease) { $bridgeLease.Dispose() }
+        if ($bridgeLease -and $Script:DownloadContext.BridgeLease -ne $bridgeLease) { Close-BridgeDownloadLease $bridgeLease }
         if ($ytDlpLease -and $Script:DownloadContext.YtDlpLease -ne $ytDlpLease) {
             Exit-YtDlpUse $ytDlpLease -Uncertain:($Script:ActiveProcess -and -not $Script:ActiveProcess.HasExited)
         }
@@ -4236,7 +4472,13 @@ $form.Add_FormClosing({
         Request-GuiDownloadStop
     }
 })
-$form.Add_FormClosed({ $downloadTimer.Dispose() })
+$form.Add_Shown({ Start-BridgeWarmup })
+$authModeBox.Add_SelectedIndexChanged({ if ($form.Visible) { Start-BridgeWarmup } })
+$form.Add_FormClosed({
+    Stop-BridgeWarmup
+    Close-BridgeNotification $Script:GuiDownloadCoordinator.Work.Notification
+    $downloadTimer.Dispose()
+})
 $probeButton.Add_Click({
     if ($Script:GuiDownloadCoordinator.Work -or $Script:GuiDownloadCoordinator.Auxiliary) { return }
     $Script:GuiDownloadCoordinator.Auxiliary = $true

@@ -145,6 +145,52 @@ function Update-GuiDownloadAdmission {
     Update-YtDlpVersionView
 }
 
+# A kernel handle expresses temporary interest, never permission to export.
+function Open-BridgeNotification([string]$Root) {
+    try {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try { $key = $identity.User.Value + '|' + [IO.Path]::GetFullPath($Root).TrimEnd('\','/').ToUpperInvariant() }
+        finally { $identity.Dispose() }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($key))).Replace('-','') }
+        finally { $sha.Dispose() }
+        $prefix = "Local\YAD.Bridge.1.$hash."
+        $handle = [Threading.EventWaitHandle]::new($false,'ManualReset',$prefix+'demand')
+        return @{Handle=$handle; Wake=$prefix+'wake'}
+    } catch { return $null }
+}
+
+function Close-BridgeNotification($Lease) {
+    if (!$Lease) { return }
+    $Lease.Handle.Dispose()
+    try {
+        $wake = [Threading.EventWaitHandle]::OpenExisting($Lease.Wake)
+        try { [void]$wake.Set() } finally { $wake.Dispose() }
+    } catch { } # A missing listener simply leaves Alarm as the fallback.
+}
+
+
+function Stop-BridgeWarmup {
+    if ($Script:BridgeWarmupTimer) {
+        $Script:BridgeWarmupTimer.Stop()
+        $Script:BridgeWarmupTimer.Dispose()
+        $Script:BridgeWarmupTimer = $null
+    }
+    Close-BridgeNotification $Script:BridgeWarmup
+    $Script:BridgeWarmup = $null
+}
+
+function Start-BridgeWarmup {
+    Stop-BridgeWarmup
+    if ($authModeBox.SelectedItem -ne 'Chrome Cookie Bridge' -or $Script:GuiDownloadCoordinator.Work) { return }
+    $Script:BridgeWarmup = Open-BridgeNotification $AppRoot
+    if (!$Script:BridgeWarmup) { return }
+    $Script:BridgeWarmupTimer = [Windows.Forms.Timer]::new()
+    $Script:BridgeWarmupTimer.Interval = 90000
+    $Script:BridgeWarmupTimer.Add_Tick({ Stop-BridgeWarmup })
+    $Script:BridgeWarmupTimer.Start()
+}
+
 function Start-GuiDownloadWork([hashtable]$Request) {
     if ($Script:GuiDownloadCoordinator.Work -or $Script:GuiDownloadCoordinator.Closing -or $Script:GuiDownloadCoordinator.Auxiliary -or
         (Test-MusicRenamerGuiBusy $Script:RenamerGuiSession) -or
@@ -163,9 +209,10 @@ function Start-GuiDownloadWork([hashtable]$Request) {
             Events=[Collections.Concurrent.ConcurrentQueue[object]]::new()
             Commands=[Collections.Concurrent.ConcurrentQueue[string]]::new()
             Stop=[Threading.ManualResetEventSlim]::new($false)
+            ExportControl=[hashtable]::Synchronized(@{})
         }
         $work = @{
-            Request=$Request; Events=$channel.Events; Commands=$channel.Commands; Stop=$channel.Stop; Engine=$engine
+            Request=$Request; Events=$channel.Events; Commands=$channel.Commands; Stop=$channel.Stop; Engine=$engine; ExportControl=$channel.ExportControl
         }
         [void]$engine.AddCommand((Join-Path $AppRoot 'YoutubeAudioDownloader.ps1')).AddParameter('GuiDownloadWorker',$channel)
         $Script:GuiDownloadCoordinator.Work = $work
@@ -176,11 +223,16 @@ function Start-GuiDownloadWork([hashtable]$Request) {
         $Script:DownloadState = 'PreparingDependencies'
         Update-GuiDownloadAdmission
         Update-DownloadGuiStatus
+        # The UI hint owns no authentication data or worker resources.
+        if (!$Request.TrackerPaths -and $Request.Authentication.Mode -eq 'CookieBridge') {
+            $work.Notification = Open-BridgeNotification $AppRoot
+        }
+        Stop-BridgeWarmup
         $work.Handle = $engine.BeginInvoke()
         $downloadTimer.Start()
     } catch {
         $engine.Dispose()
-        if ($work) { $work.Stop.Dispose() }
+        if ($work) { Close-BridgeNotification $work.Notification; $work.Stop.Dispose() }
         $Script:GuiDownloadCoordinator.Work = $null
         $Script:TrackerBatchActive = $false
         $Script:DownloadState = 'Idle'
@@ -224,6 +276,10 @@ function Request-GuiDownloadStop {
     $model = $Script:GuiDownloadCoordinator
     if (-not $model.Work) { return }
     $model.Work.Stop.Set()
+    $signal = $model.Work.ExportControl.Signal
+    if ($signal) { try { [void]$signal.Set() } catch [ObjectDisposedException] {} }
+    Close-BridgeNotification $model.Work.Notification
+    $model.Work.Notification = $null
     $Script:DownloadState = 'Stopping'
     Update-DownloadGuiStatus $model.Statistics
 }
@@ -280,6 +336,7 @@ function Receive-GuiDownloadWork {
     finally {
         $work.Engine.Dispose()
         $stopped = $work.Stop.IsSet
+        Close-BridgeNotification $work.Notification
         $work.Stop.Dispose()
         $model.Work = $null
         $Script:TrackerBatchActive = $false
